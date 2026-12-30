@@ -1,0 +1,66 @@
+# Micropub Studio
+
+Native SwiftUI multiplatform (**iOS 27 + macOS 27**, Swift 6.4, zero third-party dependencies) Micropub and IndieAuth 1.1 authoring client built for [Micropub CMS](https://github.com/luther-io/micropub-cms) and standard Micropub servers (including Micro.blog).
+
+*(The Xcode project and app targets are named `MPCMSStudio` / `MPCMSStudioShare`.)*
+
+## Features
+
+- **IndieAuth 1.1 + PKCE S256**:
+  - Automatic HTTP `Link` header and HTML `<link>` discovery (`indieauth-metadata`, `micropub`, plus legacy endpoint fallback) with AS mix-up and HTTPS→HTTP downgrade protection
+  - Direct **Sign in with Micro.blog** flow (automatically omits `me` and unsupported `draft` scope)
+  - Out-of-the-box **`127.0.0.1` loopback callback** plus optional **HTTPS Universal Links** in **Advanced Setup**
+  - Localhost / HTTP development server sign-in gated behind **Settings → Advanced Setup**
+  - Multi-site account switching, Keychain token storage (with iOS Keychain Sharing for the Share Extension), and token revocation on sign-out
+- **Full Micropub Authoring**:
+  - All 6 post types: **Article**, **Note**, **Photo**, **Video** (auto-enabled when server advertises `video`), **Bookmark**, and **Reply**
+  - Server drafts (`post-status: draft`), custom slugs (`mp-slug` locked on edit), tag autocomplete (`q=category`), minimal JSON update diffs, soft-delete with **Undo (`undelete`)** toast
+  - **Live Split Markdown Preview** (default side-by-side split on macOS/iPad with `⌘⇧P`, Write/Preview toggle on iPhone) with live attachment previews
+  - **Screenshot & Clipboard Image Pasting**: paste screenshots (`⌘V` anywhere in the macOS composer including inside `TextEditor`, `⌥⌘V` / Paste button, and iOS `PasteButton`) directly into Media Attachments
+  - Warm Editorial Follow-System theme respecting macOS and iOS Light/Dark appearance
+- **Media & Video Pipeline**:
+  - **EXIF-preserving HEIC/TIFF → JPEG transcoding** (with optional GPS stripping in Settings); PNG/JPEG/WebP/GIF/AVIF pass through untouched
+  - **Streaming MP4/MOV uploads up to 90 MB** via temporary multipart files with live progress
+  - **Media Library** (`GET /media?q=source`) with thumbnails, associated post links, inline caption/alt editing, video status, EXIF metadata, rights, and location attribution
+- **Offline Draft Queue (SwiftData)**:
+  - Auto-saves local drafts and queued posts (with staged media) in SwiftData
+  - Idempotent retries via `NWPathMonitor` and foreground auto-sync so already-uploaded attachments are never uploaded twice
+- **iOS + macOS Share Extension (`MPCMSStudioShare`)**:
+  - Share Safari webpages, Photos items, videos, or screenshots directly to your site or offline queue via shared App Groups and Keychain
+
+## Project Layout
+
+- `Packages/MPCMSKit/` — Extension-safe Swift 6.4 library (models, IndieAuth 1.1, loopback server, Keychain, Micropub & Media clients, EXIF-preserving transcoder, clipboard media classifier, Markdown parser, SwiftData sync engine) + 53 Swift Testing tests
+- `Apps/MPCMSStudio/` — Multiplatform SwiftUI app target (`io.luther.mpcms-studio`)
+- `Apps/ShareExtension/` — Multiplatform Share Extension target (`io.luther.mpcms-studio.share`)
+- `Apps/Config/` — Platform-split entitlements and Info.plists (TestFlight-ready)
+- `docs/isa/` — Ideal State Artifacts (ISAs) and Ideal State Criteria (ISCs)
+- `docs/universal-links.md` — Production HTTPS Universal Link & signing guide
+
+## Running Locally Against Micropub CMS
+
+1. Start [Micropub CMS](https://github.com/luther-io/micropub-cms) locally (`http://localhost:8787`) and create a Site.
+2. Open `MPCMSStudio.xcodeproj` in **Xcode 27.3+**, select the `MPCMSStudio` scheme, and run on **My Mac** or an **iOS 27 Simulator**.
+3. Open **Advanced Setup…** on the Sign-In screen (or **Settings → Advanced Setup**) and enable **Allow Localhost & HTTP Dev Servers**.
+4. Enter your site's Sign-in Address (e.g. `http://localhost:8787/sites/garden/`), tap **Continue with IndieAuth**, and approve **Read & write** scopes.
+
+## Running Tests & CLI Builds
+
+```bash
+# Run MPCMSKit tests
+swift test --package-path Packages/MPCMSKit
+
+# Build macOS (app + embedded Share Extension)
+xcodebuild build -project MPCMSStudio.xcodeproj -scheme MPCMSStudio -destination 'platform=macOS'
+
+# Build iOS Simulator (app + embedded Share Extension)
+xcodebuild build -project MPCMSStudio.xcodeproj -scheme MPCMSStudio -destination 'generic/platform=iOS Simulator'
+```
+
+## Signing, TestFlight & Share Extension
+
+iOS entitlements (`Apps/Config/MPCMSStudio-iOS.entitlements` and `Apps/Config/ShareExtension-iOS.entitlements`) are preconfigured for TestFlight and Share Sheet sharing:
+- **App Groups**: `group.io.luther.mpcms-studio`
+- **Keychain Sharing**: `$(AppIdentifierPrefix)io.luther.mpcms-studio.shared`
+
+Select your Apple Developer Team on both `MPCMSStudio` and `MPCMSStudioShare` in Xcode's **Signing & Capabilities** tab before archiving for TestFlight. See [docs/universal-links.md](docs/universal-links.md) to configure HTTPS Universal Links.

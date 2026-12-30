@@ -1,0 +1,296 @@
+import Foundation
+import SwiftData
+
+public struct DraftAttachment: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case photo
+        case video
+    }
+
+    public let id: UUID
+    public var kind: Kind
+    public var filename: String
+    public var contentType: String
+    /// Relative path inside the shared `DraftMedia` directory (e.g. `<draftID>/<attachmentID>.jpg`).
+    public var localRelativePath: String?
+    public var remoteURL: URL?
+    public var altText: String
+
+    public init(
+        id: UUID = UUID(),
+        kind: Kind,
+        filename: String,
+        contentType: String,
+        localRelativePath: String? = nil,
+        remoteURL: URL? = nil,
+        altText: String = ""
+    ) {
+        self.id = id
+        self.kind = kind
+        self.filename = filename
+        self.contentType = contentType
+        self.localRelativePath = localRelativePath
+        self.remoteURL = remoteURL
+        self.altText = altText
+    }
+}
+
+public enum DraftSyncState: String, Codable, Sendable, CaseIterable {
+    case localDraft
+    case queued
+    case syncing
+    case failed
+
+    public var displayName: String {
+        switch self {
+        case .localDraft: "Local Draft"
+        case .queued: "Queued to Sync"
+        case .syncing: "Syncing…"
+        case .failed: "Sync Failed"
+        }
+    }
+}
+
+public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
+    public let id: UUID
+    public var accountID: UUID
+    public var remoteURL: String?
+    public var postType: PostType
+    public var title: String
+    public var summary: String
+    public var content: String
+    public var contentFormat: ContentFormat
+    public var slug: String
+    public var bookmarkOf: String
+    public var inReplyTo: String
+    public var tags: [String]
+    public var targetStatus: PostStatus
+    public var publishedAt: Date?
+    public var attachments: [DraftAttachment]
+    public var syncState: DraftSyncState
+    public var lastError: String?
+    public var originalPost: MicropubPost?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        accountID: UUID,
+        remoteURL: String? = nil,
+        postType: PostType = .note,
+        title: String = "",
+        summary: String = "",
+        content: String = "",
+        contentFormat: ContentFormat = .markdown,
+        slug: String = "",
+        bookmarkOf: String = "",
+        inReplyTo: String = "",
+        tags: [String] = [],
+        targetStatus: PostStatus = .published,
+        publishedAt: Date? = nil,
+        attachments: [DraftAttachment] = [],
+        syncState: DraftSyncState = .localDraft,
+        lastError: String? = nil,
+        originalPost: MicropubPost? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.remoteURL = remoteURL
+        self.postType = postType
+        self.title = title
+        self.summary = summary
+        self.content = content
+        self.contentFormat = contentFormat
+        self.slug = slug
+        self.bookmarkOf = bookmarkOf
+        self.inReplyTo = inReplyTo
+        self.tags = tags
+        self.targetStatus = targetStatus
+        self.publishedAt = publishedAt
+        self.attachments = attachments
+        self.syncState = syncState
+        self.lastError = lastError
+        self.originalPost = originalPost
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public var displayTitle: String {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        let c = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !c.isEmpty {
+            let line = c.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? c
+            return line.count > 72 ? String(line.prefix(72)) + "…" : line
+        }
+        if !bookmarkOf.isEmpty { return bookmarkOf }
+        if !inReplyTo.isEmpty { return "Reply to \(inReplyTo)" }
+        if !attachments.isEmpty {
+            return "\(attachments.count) \(postType == .video ? "Video" : "Photo") attachment\(attachments.count == 1 ? "" : "s")"
+        }
+        return "Untitled \(postType.displayName)"
+    }
+
+    public func toPostDraftInput() -> PostDraftInput {
+        let photoRefs = attachments
+            .filter { $0.kind == .photo }
+            .compactMap { att -> MediaReference? in
+                guard let url = att.remoteURL else { return nil }
+                return MediaReference(value: url, alt: att.altText)
+            }
+        let videoRefs = attachments
+            .filter { $0.kind == .video }
+            .compactMap { att -> MediaReference? in
+                guard let url = att.remoteURL else { return nil }
+                return MediaReference(value: url, alt: att.altText)
+            }
+        let safeBookmark = URL(string: bookmarkOf.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { SecureRedirectPolicy.isHTTPOrHTTPS($0) ? $0 : nil }
+        let safeReply = URL(string: inReplyTo.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { SecureRedirectPolicy.isHTTPOrHTTPS($0) ? $0 : nil }
+        return PostDraftInput(
+            title: title,
+            summary: summary,
+            content: content,
+            contentFormat: contentFormat,
+            slug: remoteURL == nil ? slug : nil,
+            status: targetStatus,
+            publishedAt: publishedAt,
+            photos: photoRefs,
+            videos: videoRefs,
+            bookmarkOf: postType == .bookmark ? safeBookmark : nil,
+            inReplyTo: postType == .reply ? safeReply : nil,
+            tags: tags
+        )
+    }
+}
+
+@Model
+public final class LocalDraft {
+    @Attribute(.unique) public var id: UUID
+    public var accountID: UUID
+    public var remoteURL: String?
+    public var postTypeRaw: String
+    public var title: String
+    public var summary: String
+    public var content: String
+    public var contentFormatRaw: String
+    public var slug: String
+    public var bookmarkOf: String
+    public var inReplyTo: String
+    public var tagsData: Data
+    public var targetStatusRaw: String
+    public var publishedAt: Date?
+    public var attachmentsData: Data
+    public var syncStateRaw: String
+    public var lastError: String?
+    public var originalPostData: Data?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(snapshot: DraftSnapshot) {
+        self.id = snapshot.id
+        self.accountID = snapshot.accountID
+        self.remoteURL = snapshot.remoteURL
+        self.postTypeRaw = snapshot.postType.rawValue
+        self.title = snapshot.title
+        self.summary = snapshot.summary
+        self.content = snapshot.content
+        self.contentFormatRaw = snapshot.contentFormat.rawValue
+        self.slug = snapshot.slug
+        self.bookmarkOf = snapshot.bookmarkOf
+        self.inReplyTo = snapshot.inReplyTo
+        self.tagsData = (try? JSONEncoder().encode(snapshot.tags)) ?? Data()
+        self.targetStatusRaw = snapshot.targetStatus.rawValue
+        self.publishedAt = snapshot.publishedAt
+        self.attachmentsData = (try? JSONEncoder().encode(snapshot.attachments)) ?? Data()
+        self.syncStateRaw = snapshot.syncState.rawValue
+        self.lastError = snapshot.lastError
+        self.originalPostData = snapshot.originalPost.flatMap { try? JSONEncoder().encode($0) }
+        self.createdAt = snapshot.createdAt
+        self.updatedAt = snapshot.updatedAt
+    }
+
+    public var postType: PostType {
+        get { PostType(rawValue: postTypeRaw) ?? .note }
+        set { postTypeRaw = newValue.rawValue }
+    }
+
+    public var contentFormat: ContentFormat {
+        get { ContentFormat(rawValue: contentFormatRaw) ?? .markdown }
+        set { contentFormatRaw = newValue.rawValue }
+    }
+
+    public var targetStatus: PostStatus {
+        get { PostStatus(rawValue: targetStatusRaw) ?? .published }
+        set { targetStatusRaw = newValue.rawValue }
+    }
+
+    public var syncState: DraftSyncState {
+        get { DraftSyncState(rawValue: syncStateRaw) ?? .localDraft }
+        set { syncStateRaw = newValue.rawValue }
+    }
+
+    public var tags: [String] {
+        get { (try? JSONDecoder().decode([String].self, from: tagsData)) ?? [] }
+        set { tagsData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+    }
+
+    public var attachments: [DraftAttachment] {
+        get { (try? JSONDecoder().decode([DraftAttachment].self, from: attachmentsData)) ?? [] }
+        set { attachmentsData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+    }
+
+    public var originalPost: MicropubPost? {
+        get { originalPostData.flatMap { try? JSONDecoder().decode(MicropubPost.self, from: $0) } }
+        set { originalPostData = newValue.flatMap { try? JSONEncoder().encode($0) } }
+    }
+
+    public func toSnapshot() -> DraftSnapshot {
+        DraftSnapshot(
+            id: id,
+            accountID: accountID,
+            remoteURL: remoteURL,
+            postType: postType,
+            title: title,
+            summary: summary,
+            content: content,
+            contentFormat: contentFormat,
+            slug: slug,
+            bookmarkOf: bookmarkOf,
+            inReplyTo: inReplyTo,
+            tags: tags,
+            targetStatus: targetStatus,
+            publishedAt: publishedAt,
+            attachments: attachments,
+            syncState: syncState,
+            lastError: lastError,
+            originalPost: originalPost,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+
+    public func apply(snapshot: DraftSnapshot) {
+        self.accountID = snapshot.accountID
+        self.remoteURL = snapshot.remoteURL
+        self.postTypeRaw = snapshot.postType.rawValue
+        self.title = snapshot.title
+        self.summary = snapshot.summary
+        self.content = snapshot.content
+        self.contentFormatRaw = snapshot.contentFormat.rawValue
+        self.slug = snapshot.slug
+        self.bookmarkOf = snapshot.bookmarkOf
+        self.inReplyTo = snapshot.inReplyTo
+        self.tags = snapshot.tags
+        self.targetStatusRaw = snapshot.targetStatus.rawValue
+        self.publishedAt = snapshot.publishedAt
+        self.attachments = snapshot.attachments
+        self.syncStateRaw = snapshot.syncState.rawValue
+        self.lastError = snapshot.lastError
+        self.originalPost = snapshot.originalPost
+        self.updatedAt = snapshot.updatedAt
+    }
+}
