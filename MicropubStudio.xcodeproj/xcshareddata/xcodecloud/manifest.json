@@ -1,0 +1,9 @@
+{
+  "id" : "65d6d3ad-93d6-4082-9372-2869ab4bdf1a",
+  "targets" : [
+    {
+      "id" : "806b57bb-f1e7-4d80-a5fc-79dde5cf8ca0",
+      "name" : "MicropubStudio"
+    }
+  ]
+}
