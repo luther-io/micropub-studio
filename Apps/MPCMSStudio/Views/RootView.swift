@@ -46,7 +46,7 @@ struct RootView: View {
         }
         .sheet(item: $state.reauthorizingAccount) { account in
             SignInView(
-                initialURL: account.meURL.absoluteString,
+                initialURL: account.signInURL.absoluteString,
                 reauthorizingAccountID: account.id
             )
         }

@@ -3,12 +3,27 @@ import Foundation
 public struct MicropubDestination: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let uid: String
     public let name: String
+    public let url: URL?
 
     public var id: String { uid }
 
-    public init(uid: String, name: String) {
+    public init(uid: String, name: String, url: URL? = nil) {
         self.uid = uid
         self.name = name
+        self.url = url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        uid = try c.decode(String.self, forKey: .uid)
+        name = try c.decode(String.self, forKey: .name)
+        url = try? c.decode(URL.self, forKey: .url)
+    }
+
+    public var displayURL: URL? {
+        // Older servers use the public URL as the UID and omit the separate URL.
+        guard let candidate = url ?? URL(string: uid) else { return nil }
+        return try? IndieAuthDiscovery.validateEndpointURL(candidate, allowingHTTP: false)
     }
 }
 
@@ -27,8 +42,9 @@ public struct SyndicateTarget: Sendable, Codable, Equatable, Hashable, Identifia
 public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: UUID
     public var siteName: String
+    public let signInURL: URL
     public var meURL: URL
-    public var siteURL: URL
+    public var siteURL: URL?
     public var micropubEndpoint: URL
     public var mediaEndpoint: URL?
     public var tokenEndpoint: URL
@@ -42,8 +58,9 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
     public init(
         id: UUID = UUID(),
         siteName: String,
+        signInURL: URL? = nil,
         meURL: URL,
-        siteURL: URL,
+        siteURL: URL?,
         micropubEndpoint: URL,
         mediaEndpoint: URL? = nil,
         tokenEndpoint: URL,
@@ -56,6 +73,7 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
     ) {
         self.id = id
         self.siteName = siteName
+        self.signInURL = signInURL ?? meURL
         self.meURL = meURL
         self.siteURL = siteURL
         self.micropubEndpoint = micropubEndpoint
@@ -74,7 +92,8 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         self.id = try c.decode(UUID.self, forKey: .id)
         self.siteName = try c.decode(String.self, forKey: .siteName)
         self.meURL = try c.decode(URL.self, forKey: .meURL)
-        self.siteURL = try c.decode(URL.self, forKey: .siteURL)
+        self.signInURL = try c.decodeIfPresent(URL.self, forKey: .signInURL) ?? meURL
+        self.siteURL = try c.decodeIfPresent(URL.self, forKey: .siteURL)
         self.micropubEndpoint = try c.decode(URL.self, forKey: .micropubEndpoint)
         self.mediaEndpoint = try c.decodeIfPresent(URL.self, forKey: .mediaEndpoint)
         self.tokenEndpoint = try c.decode(URL.self, forKey: .tokenEndpoint)
@@ -145,6 +164,36 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
 
     public var primaryDestinationUID: String? {
         destinations.first?.uid
+    }
+
+    public mutating func applyConfig(_ config: MicropubConfig) {
+        let allowHTTP = micropubEndpoint.scheme == "http" && IndieAuthDiscovery.isLoopbackHost(micropubEndpoint.host)
+        if let media = config.mediaEndpoint,
+           let validated = try? IndieAuthDiscovery.validateEndpointURL(media, allowingHTTP: allowHTTP) {
+            mediaEndpoint = validated
+        }
+        destinations = config.destinations
+        if let first = destinations.first {
+            siteName = first.name
+            siteURL = first.displayURL
+        } else {
+            siteURL = isMicroBlog || meURL == signInURL ? meURL : nil
+            siteName = siteURL?.host ?? signInURL.host ?? "Site"
+        }
+        supportedPostTypes = config.resolvedPostTypes
+        syndicateTargets = config.syndicateTo
+        supportedVisibilities = config.visibility
+    }
+}
+
+public extension Array where Element == Account {
+    /// A single IndieAuth profile can authorize multiple independent connections.
+    mutating func storeConnection(_ account: Account) {
+        if let index = firstIndex(where: { $0.id == account.id }) {
+            self[index] = account
+        } else {
+            append(account)
+        }
     }
 }
 

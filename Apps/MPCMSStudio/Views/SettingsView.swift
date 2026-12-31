@@ -78,7 +78,7 @@ struct SettingsView: View {
         }
         .sheet(item: $reauthTarget) { account in
             SignInView(
-                initialURL: account.meURL.absoluteString,
+                initialURL: account.signInURL.absoluteString,
                 reauthorizingAccountID: account.id
             )
         }
@@ -134,12 +134,28 @@ struct SettingsView: View {
                                     .accessibilityLabel("Supports video uploads")
                             }
                         }
-                        Text(account.siteURL.absoluteString)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Sign-in: \(account.meURL.absoluteString)")
+                        if let siteURL = account.siteURL {
+                            Text(siteURL.absoluteString)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("Sign-in: \(account.signInURL.absoluteString)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                        if account.destinations.count > 1 {
+                            DisclosureGroup("Authorized Sites (\(account.destinations.count))") {
+                                ForEach(account.destinations) { site in
+                                    VStack(alignment: .leading) {
+                                        Text(site.name)
+                                        if let url = site.displayURL {
+                                            Text(url.absoluteString).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .font(.caption)
+                        }
                         Text("Scopes: \(account.scopes.joined(separator: ", "))")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
