@@ -27,7 +27,12 @@ struct DraftQueueView: View {
     var body: some View {
         @Bindable var state = appState
 
-        List(selection: $state.selectedDraftID) {
+        VStack(spacing: 0) {
+            #if os(iOS)
+            SiteQuickSwitcherBar()
+            #endif
+
+            List(selection: $state.selectedDraftID) {
             Section {
                 HStack(spacing: 10) {
                     Image(systemName: appState.syncEngine.isOnline ? "wifi" : "wifi.slash")
@@ -62,23 +67,29 @@ struct DraftQueueView: View {
         }
         .scrollContentBackground(.hidden)
         .background(StudioTheme.canvas)
-        .overlay {
-            if accountDrafts.isEmpty {
-                ContentUnavailableView {
-                    Label("No Local Drafts", systemImage: "tray")
-                } description: {
-                    Text("Drafts saved locally, offline posts, and items queued from the Share Extension appear here.")
-                } actions: {
-                    if let accountID = appState.selectedAccount?.id {
-                        Button("New Post") {
-                            onOpenComposer(.new(accountID: accountID))
+            .overlay {
+                if accountDrafts.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Local Drafts", systemImage: "tray")
+                    } description: {
+                        Text("Drafts saved locally, offline posts, and items queued from the Share Extension appear here.")
+                    } actions: {
+                        if let accountID = appState.selectedAccount?.id {
+                            Button("New Post") {
+                                onOpenComposer(.new(accountID: accountID))
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
                     }
                 }
             }
         }
+        .background(StudioTheme.canvas)
         .navigationTitle("Drafts & Queue")
+        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+        .toolbarTitleMenu {
+            SiteTitleMenuContent()
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -223,6 +234,8 @@ struct DraftQueueView: View {
         return Label(state.displayName, systemImage: icon)
             .font(.caption2.bold())
             .fontDesign(.rounded)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(bg, in: Capsule())
@@ -328,13 +341,8 @@ struct DraftDetailView: View {
                             .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                     }
 
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            detailButtons(draft: draft, snapshot: snapshot, isSyncing: isSyncing)
-                        }
-                        VStack(alignment: .leading, spacing: 10) {
-                            detailButtons(draft: draft, snapshot: snapshot, isSyncing: isSyncing)
-                        }
+                    WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        detailButtons(draft: draft, snapshot: snapshot, isSyncing: isSyncing)
                     }
 
                     if !snapshot.attachments.isEmpty {
@@ -385,6 +393,7 @@ struct DraftDetailView: View {
             }
             .background(StudioTheme.canvas)
             .navigationTitle(snapshot.displayTitle)
+            .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -420,11 +429,11 @@ struct DraftDetailView: View {
             onOpenComposer(.editDraft(draftID: draft.id))
         } label: {
             Label("Open in Composer", systemImage: "pencil")
-                #if os(iOS)
-                .frame(minHeight: 32)
-                #endif
+                .lineLimit(1)
         }
         .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .fixedSize(horizontal: true, vertical: false)
 
         if snapshot.syncState == .queued || snapshot.syncState == .failed {
             Button {
@@ -446,11 +455,11 @@ struct DraftDetailView: View {
                 }
             } label: {
                 Label(snapshot.syncState == .failed ? "Retry Sync" : "Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                    #if os(iOS)
-                    .frame(minHeight: 32)
-                    #endif
+                    .lineLimit(1)
             }
             .buttonStyle(.bordered)
+            .buttonBorderShape(.roundedRectangle(radius: 10))
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(isSyncing || !appState.syncEngine.isOnline)
         }
 
@@ -458,10 +467,10 @@ struct DraftDetailView: View {
             confirmDelete = true
         } label: {
             Label("Delete", systemImage: "trash")
-                #if os(iOS)
-                .frame(minHeight: 32)
-                #endif
+                .lineLimit(1)
         }
         .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .fixedSize(horizontal: true, vertical: false)
     }
 }

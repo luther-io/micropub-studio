@@ -37,10 +37,13 @@ struct PostTypeBadge: View {
                 .accessibilityHidden(true)
             Text(prominent ? type.detailedName : type.displayName)
                 .font(prominent ? .caption.weight(.semibold) : .caption2.weight(.semibold))
+                .lineLimit(1)
             if let detailText, !detailText.isEmpty {
                 Text("· \(detailText)")
                     .font(prominent ? .caption : .caption2)
                     .foregroundStyle(type.accentColor.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
         .fontDesign(.rounded)

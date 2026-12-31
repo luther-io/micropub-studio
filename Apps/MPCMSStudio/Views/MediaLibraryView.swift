@@ -49,6 +49,10 @@ struct MediaLibraryView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
+            SiteQuickSwitcherBar()
+            #endif
+
             if !appState.mediaAssets.isEmpty {
                 Picker("Media Type", selection: $filter) {
                     ForEach(MediaFilter.allCases) { option in
@@ -173,6 +177,10 @@ struct MediaLibraryView: View {
             }
         }
         .navigationTitle("Media Library")
+        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+        .toolbarTitleMenu {
+            SiteTitleMenuContent()
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if appState.selectedAccount?.canUploadMedia == true {

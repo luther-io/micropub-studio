@@ -11,6 +11,10 @@ struct PostsListView: View {
         @Bindable var state = appState
 
         VStack(spacing: 0) {
+            #if os(iOS)
+            SiteQuickSwitcherBar()
+            #endif
+
             if let account = appState.selectedAccount, account.isReadOnly {
                 readOnlyBanner(for: account)
             }
@@ -124,6 +128,10 @@ struct PostsListView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle("Posts")
+        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+        .toolbarTitleMenu {
+            SiteTitleMenuContent()
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -249,11 +257,10 @@ struct PostsListView: View {
             appState.reauthorizingAccount = account
         }
         .buttonStyle(.bordered)
-        #if os(macOS)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
         .controlSize(.small)
-        #else
-        .frame(minHeight: 44)
-        #endif
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder

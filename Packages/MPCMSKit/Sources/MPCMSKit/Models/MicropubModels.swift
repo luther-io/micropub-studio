@@ -47,6 +47,98 @@ public enum PostStatus: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
+public enum PostVisibility: String, CaseIterable, Codable, Sendable, Hashable, Identifiable {
+    case `public`
+    case unlisted
+    case `private`
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .public: "Public"
+        case .unlisted: "Unlisted"
+        case .private: "Private"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .public: "globe"
+        case .unlisted: "link"
+        case .private: "lock.fill"
+        }
+    }
+}
+
+/// Pure visibility resolution and safety validation for Composer drafts and posts.
+/// Preserves non-public visibility (such as `.private`) when a draft is reopened on a site
+/// that no longer advertises it, and blocks publishing until the owner explicitly changes it
+/// or the server advertises support again.
+public enum ComposerVisibilityPolicy: Sendable {
+    public static func availableVisibilities(
+        supportedVisibilities: [PostVisibility],
+        currentVisibility: PostVisibility,
+        originalVisibility: PostVisibility?
+    ) -> [PostVisibility] {
+        var list = supportedVisibilities
+        if let existing = originalVisibility, !list.contains(existing) {
+            if existing != .public && !list.contains(.public) {
+                list.insert(.public, at: 0)
+            }
+            list.append(existing)
+        }
+        if currentVisibility != .public, !list.contains(currentVisibility) {
+            if !list.contains(.public) {
+                list.insert(.public, at: 0)
+            }
+            list.append(currentVisibility)
+        }
+        return list
+    }
+
+    public static func effectiveTargetVisibility(
+        currentVisibility: PostVisibility,
+        originalVisibility: PostVisibility?,
+        isEditingExistingPost: Bool,
+        supportedVisibilities: [PostVisibility]
+    ) -> PostVisibility? {
+        if currentVisibility != .public {
+            return currentVisibility
+        }
+        let available = availableVisibilities(
+            supportedVisibilities: supportedVisibilities,
+            currentVisibility: currentVisibility,
+            originalVisibility: originalVisibility
+        )
+        guard !available.isEmpty else { return originalVisibility }
+        return isEditingExistingPost ? .public : nil
+    }
+
+    public static func validationError(
+        effectiveVisibility: PostVisibility?,
+        supportedVisibilities: [PostVisibility]
+    ) -> String? {
+        guard let vis = effectiveVisibility, vis != .public else { return nil }
+        if vis == .private && !supportedVisibilities.contains(.private) {
+            return ReadLaterError.privateVisibilityUnsupported.localizedDescription
+        }
+        if !supportedVisibilities.contains(vis) {
+            return "This site does not advertise '\(vis.rawValue)' visibility in q=config. Change visibility to Public or refresh site config before publishing."
+        }
+        return nil
+    }
+}
+
+public enum PostVisibilityFilter: String, CaseIterable, Sendable, Identifiable {
+    case `public`
+    case unlisted
+    case `private`
+    case all
+
+    public var id: String { rawValue }
+}
+
 public enum ContentFormat: String, Codable, Sendable {
     case markdown
     case html
@@ -193,6 +285,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
     public let published: Date
     public let updated: Date?
     public let status: PostStatus
+    public let visibility: PostVisibility?
     public let slug: String?
     public let title: String?
     public let summary: String?
@@ -214,6 +307,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
         published: Date,
         updated: Date? = nil,
         status: PostStatus = .published,
+        visibility: PostVisibility? = nil,
         slug: String? = nil,
         title: String? = nil,
         summary: String? = nil,
@@ -231,6 +325,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
         self.published = published
         self.updated = updated
         self.status = status
+        self.visibility = visibility
         self.slug = slug
         self.title = title
         self.summary = summary
@@ -299,6 +394,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
         let published: [String]?
         let updated: [String]?
         let postStatus: [String]?
+        let visibility: [String]?
         let mpSlug: [String]?
         let name: [String]?
         let summary: [String]?
@@ -311,7 +407,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
         let syndication: [String]?
 
         enum CodingKeys: String, CodingKey {
-            case uid, url, published, updated, name, summary, content, photo, video, category, syndication
+            case uid, url, published, updated, visibility, name, summary, content, photo, video, category, syndication
             case postStatus = "post-status"
             case mpSlug = "mp-slug"
             case bookmarkOf = "bookmark-of"
@@ -336,6 +432,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
         let published = ISO8601DateParser.parse(p.published?.first) ?? Date()
         let updated = ISO8601DateParser.parse(p.updated?.first)
         let status = PostStatus(rawValue: p.postStatus?.first ?? "") ?? .published
+        let visibility = p.visibility?.first.flatMap { PostVisibility(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
         let slug = p.mpSlug?.first
         let title = p.name?.first?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let summary = p.summary?.first?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
@@ -355,6 +452,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
             published: published,
             updated: updated,
             status: status,
+            visibility: visibility,
             slug: slug,
             title: title,
             summary: summary,
@@ -380,6 +478,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
             try props.encode([ISO8601DateParser.format(updated)], forKey: .updated)
         }
         try props.encode([status.rawValue], forKey: .postStatus)
+        if let visibility { try props.encode([visibility.rawValue], forKey: .visibility) }
         if let slug { try props.encode([slug], forKey: .mpSlug) }
         if let title { try props.encode([title], forKey: .name) }
         if let summary { try props.encode([summary], forKey: .summary) }
@@ -401,7 +500,7 @@ public struct MicropubPost: Sendable, Codable, Equatable, Hashable, Identifiable
     }
 
     private enum PropCodingKeys: String, CodingKey {
-        case uid, url, published, updated, name, summary, content, photo, video, category, syndication
+        case uid, url, published, updated, visibility, name, summary, content, photo, video, category, syndication
         case postStatus = "post-status"
         case mpSlug = "mp-slug"
         case bookmarkOf = "bookmark-of"
@@ -462,24 +561,28 @@ public struct MicropubConfig: Sendable, Codable, Equatable {
     public let destinations: [MicropubDestination]
     public let postTypes: [MicropubPostTypeInfo]
     public let syndicateTo: [SyndicateTarget]
+    public let visibility: [PostVisibility]
 
     enum CodingKeys: String, CodingKey {
         case mediaEndpoint = "media-endpoint"
         case destinations = "destination"
         case postTypes = "post-types"
         case syndicateTo = "syndicate-to"
+        case visibility
     }
 
     public init(
         mediaEndpoint: URL? = nil,
         destinations: [MicropubDestination] = [],
         postTypes: [MicropubPostTypeInfo] = [],
-        syndicateTo: [SyndicateTarget] = []
+        syndicateTo: [SyndicateTarget] = [],
+        visibility: [PostVisibility] = []
     ) {
         self.mediaEndpoint = mediaEndpoint
         self.destinations = destinations
         self.postTypes = postTypes
         self.syndicateTo = syndicateTo
+        self.visibility = visibility
     }
 
     public init(from decoder: Decoder) throws {
@@ -492,6 +595,8 @@ public struct MicropubConfig: Sendable, Codable, Equatable {
         self.destinations = try container.decodeIfPresent([MicropubDestination].self, forKey: .destinations) ?? []
         self.postTypes = try container.decodeIfPresent([MicropubPostTypeInfo].self, forKey: .postTypes) ?? []
         self.syndicateTo = try container.decodeIfPresent([SyndicateTarget].self, forKey: .syndicateTo) ?? []
+        let rawVis = try container.decodeIfPresent([String].self, forKey: .visibility) ?? []
+        self.visibility = rawVis.compactMap { PostVisibility(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
     }
 
     public var resolvedPostTypes: [PostType] {
@@ -507,6 +612,7 @@ public struct PostDraftInput: Sendable, Equatable {
     public var contentFormat: ContentFormat
     public var slug: String?
     public var status: PostStatus
+    public var visibility: PostVisibility?
     public var publishedAt: Date?
     public var photos: [MediaReference]
     public var videos: [MediaReference]
@@ -521,6 +627,7 @@ public struct PostDraftInput: Sendable, Equatable {
         contentFormat: ContentFormat = .markdown,
         slug: String? = nil,
         status: PostStatus = .published,
+        visibility: PostVisibility? = nil,
         publishedAt: Date? = nil,
         photos: [MediaReference] = [],
         videos: [MediaReference] = [],
@@ -534,6 +641,7 @@ public struct PostDraftInput: Sendable, Equatable {
         self.contentFormat = contentFormat
         self.slug = slug?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         self.status = status
+        self.visibility = visibility
         self.publishedAt = publishedAt
         self.photos = photos
         self.videos = videos
@@ -548,6 +656,7 @@ public struct PostDraftInput: Sendable, Equatable {
         var props: [String: [Any]] = [
             "post-status": [status.rawValue],
         ]
+        if let visibility { props["visibility"] = [visibility.rawValue] }
         if let title { props["name"] = [title] }
         if let summary { props["summary"] = [summary] }
         if !content.isEmpty {
@@ -603,6 +712,10 @@ public struct PostDraftInput: Sendable, Equatable {
 
         if original == nil || original?.status != status {
             replace["post-status"] = [status.rawValue]
+        }
+
+        if let visibility, original == nil || original?.visibility != visibility {
+            replace["visibility"] = [visibility.rawValue]
         }
 
         if let publishedAt {

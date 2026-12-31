@@ -249,7 +249,8 @@ final class IndieAuthSessionCoordinator {
             scopes: tokenResponse.parsedScopes.isEmpty ? fallbackScopes : tokenResponse.parsedScopes,
             supportedPostTypes: micropubConfig?.resolvedPostTypes ?? [.article, .note, .photo, .bookmark, .reply],
             destinations: micropubConfig?.destinations ?? [],
-            syndicateTargets: micropubConfig?.syndicateTo ?? []
+            syndicateTargets: micropubConfig?.syndicateTo ?? [],
+            supportedVisibilities: micropubConfig?.visibility ?? []
         )
     }
 

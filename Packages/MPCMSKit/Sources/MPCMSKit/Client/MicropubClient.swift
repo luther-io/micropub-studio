@@ -69,6 +69,8 @@ public struct MicropubClient: Sendable {
         limit: Int = 20,
         offset: Int = 0,
         statusFilter: PostStatusFilter = .all,
+        visibility: PostVisibilityFilter? = nil,
+        includePostStatus: Bool = true,
         destination: String? = nil
     ) async throws -> MicropubSourceResponse {
         var items = [
@@ -79,16 +81,21 @@ public struct MicropubClient: Sendable {
         if let destination = destination ?? account.primaryDestinationUID {
             items.append(URLQueryItem(name: "mp-destination", value: destination))
         }
-        // mpcms_server returns 403 if a read-only token requests post-status=all or draft.
-        // Micro.blog omits post-status when listing all posts (post-status=all is non-standard there).
-        if account.isMicroBlog {
-            if statusFilter != .all {
+        if let visibility {
+            items.append(URLQueryItem(name: "visibility", value: visibility.rawValue))
+        }
+        if includePostStatus {
+            // mpcms_server returns 403 if a read-only token requests post-status=all or draft.
+            // Micro.blog omits post-status when listing all posts (post-status=all is non-standard there).
+            if account.isMicroBlog {
+                if statusFilter != .all {
+                    items.append(URLQueryItem(name: "post-status", value: statusFilter.rawValue))
+                }
+            } else if account.canReadDrafts {
                 items.append(URLQueryItem(name: "post-status", value: statusFilter.rawValue))
+            } else {
+                items.append(URLQueryItem(name: "post-status", value: PostStatusFilter.published.rawValue))
             }
-        } else if account.canReadDrafts {
-            items.append(URLQueryItem(name: "post-status", value: statusFilter.rawValue))
-        } else {
-            items.append(URLQueryItem(name: "post-status", value: PostStatusFilter.published.rawValue))
         }
 
         let url = try buildQueryURL(endpoint: account.micropubEndpoint, items: items)
@@ -209,6 +216,15 @@ public struct MicropubClient: Sendable {
             return url
         }
         return postURL
+    }
+
+    internal func postJSONPayload(
+        account: Account,
+        token: String,
+        payload: [String: Any]
+    ) async throws -> (Data, HTTPURLResponse) {
+        let body = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        return try await performAuthorizedPOST(url: account.micropubEndpoint, token: token, body: body)
     }
 
     private func buildQueryURL(endpoint: URL, items: [URLQueryItem]) throws -> URL {

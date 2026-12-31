@@ -1,12 +1,16 @@
 # macOS
 .DS_Store
 ._*
+.Spotlight-V100
+.Trashes
 
-# Xcode
+# Xcode & Build Outputs
+build/
+DerivedData/
 xcuserdata/
+*.xcuserstate
 *.xcscmblueprint
 *.xccheckout
-DerivedData/
 *.moved-aside
 *.pbxuser
 !default.pbxuser
@@ -18,22 +22,44 @@ DerivedData/
 !default.perspectivev3
 *.hmap
 *.ipa
+*.pkg
+*.dmg
+*.app
 *.dSYM.zip
 *.dSYM
+*.xcarchive
+*.xcresult
+*.xccovarchive
+*.xccovreport
+*.trace
+*.timeline
+*.xcodeproj/project.xcworkspace/
 
 # Swift Package Manager
 .build/
 .swiftpm/
 Package.resolved
 
-# Secrets & Signing Artifacts
+# Secrets & Local Signing
 .env
 .env.*
+LocalSigning.xcconfig
+*.local.xcconfig
 *.xcconfig.local
 *.p8
 *.p12
+*.pem
+*.key
 *.cer
+*.certSigningRequest
 *.mobileprovision
-ExportOptions.plist
-*.xcarchive
-*.xcresult
+*.provisionprofile
+ExportOptions*.plist
+
+# Editors & Local Scratch
+*.swp
+*.swo
+*~
+*.orig
+.vscode/
+.worktrees/

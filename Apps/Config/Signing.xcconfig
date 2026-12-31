@@ -1,0 +1,4 @@
+// Optional local signing overrides (gitignored).
+// Copy LocalSigning.xcconfig.example to LocalSigning.xcconfig and set DEVELOPMENT_TEAM
+// so Xcode signs both targets without modifying MicropubStudio.xcodeproj/project.pbxproj.
+#include? "LocalSigning.xcconfig"

@@ -309,7 +309,7 @@ private struct ShareLoadingView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("Share to MPCMS")
+            .navigationTitle("Share to Micropub Studio")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

@@ -80,7 +80,7 @@ struct AdvancedSettingsFormSections: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: "Local Loopback (127.0.0.1) — Default")
                         .font(StudioTheme.friendlySubheadline)
-                    Text(verbatim: "MPCMS Studio opens a temporary local listener on this device to catch the browser sign-in redirect. It works with both live websites and local dev servers without domain setup. Because IndieAuth identifies apps by their callback URL, your server's consent screen and Active Tokens list will show 127.0.0.1 instead of an app name.")
+                    Text(verbatim: "Micropub Studio opens a temporary local listener on this device to catch the browser sign-in redirect. It works with both live websites and local dev servers without domain setup. Because IndieAuth identifies apps by their callback URL, your server's consent screen and Active Tokens list will show 127.0.0.1 instead of an app name.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

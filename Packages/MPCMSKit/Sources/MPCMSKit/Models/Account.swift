@@ -37,6 +37,7 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
     public var supportedPostTypes: [PostType]
     public var destinations: [MicropubDestination]
     public var syndicateTargets: [SyndicateTarget]
+    public var supportedVisibilities: [PostVisibility]
 
     public init(
         id: UUID = UUID(),
@@ -50,7 +51,8 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         scopes: [String],
         supportedPostTypes: [PostType] = [.article, .note, .photo, .bookmark, .reply],
         destinations: [MicropubDestination] = [],
-        syndicateTargets: [SyndicateTarget] = []
+        syndicateTargets: [SyndicateTarget] = [],
+        supportedVisibilities: [PostVisibility] = []
     ) {
         self.id = id
         self.siteName = siteName
@@ -64,6 +66,25 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         self.supportedPostTypes = supportedPostTypes
         self.destinations = destinations
         self.syndicateTargets = syndicateTargets
+        self.supportedVisibilities = supportedVisibilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.siteName = try c.decode(String.self, forKey: .siteName)
+        self.meURL = try c.decode(URL.self, forKey: .meURL)
+        self.siteURL = try c.decode(URL.self, forKey: .siteURL)
+        self.micropubEndpoint = try c.decode(URL.self, forKey: .micropubEndpoint)
+        self.mediaEndpoint = try c.decodeIfPresent(URL.self, forKey: .mediaEndpoint)
+        self.tokenEndpoint = try c.decode(URL.self, forKey: .tokenEndpoint)
+        self.revocationEndpoint = try c.decodeIfPresent(URL.self, forKey: .revocationEndpoint)
+        self.scopes = try c.decodeIfPresent([String].self, forKey: .scopes) ?? []
+        self.supportedPostTypes = try c.decodeIfPresent([PostType].self, forKey: .supportedPostTypes)
+            ?? [.article, .note, .photo, .bookmark, .reply]
+        self.destinations = try c.decodeIfPresent([MicropubDestination].self, forKey: .destinations) ?? []
+        self.syndicateTargets = try c.decodeIfPresent([SyndicateTarget].self, forKey: .syndicateTargets) ?? []
+        self.supportedVisibilities = try c.decodeIfPresent([PostVisibility].self, forKey: .supportedVisibilities) ?? []
     }
 
     private var normalizedScopes: Set<String> {
@@ -104,6 +125,18 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
 
     public var supportsVideo: Bool {
         supportedPostTypes.contains(.video)
+    }
+
+    public var supportsPrivateVisibility: Bool {
+        supportedVisibilities.contains(.private)
+    }
+
+    public var canReadPrivatePosts: Bool {
+        supportsPrivateVisibility && (canCreate || canUpdate)
+    }
+
+    public var canUseReadLater: Bool {
+        supportsPrivateVisibility && canCreate && canUpdate && canDelete
     }
 
     public var isReadOnly: Bool {
