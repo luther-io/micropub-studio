@@ -25,6 +25,6 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MPCMS Studio only accesses your local network when you explicitly connect to a local development server in Advanced Setup.</string>
+	<string>Micropub Studio only accesses your local network when you explicitly connect to a local development server in Advanced Setup.</string>
 </dict>
 </plist>

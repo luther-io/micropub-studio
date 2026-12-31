@@ -2,7 +2,7 @@
 
 Native SwiftUI multiplatform (**iOS 27 + macOS 27**, Swift 6.4, zero third-party dependencies) Micropub and IndieAuth 1.1 authoring client built for [Micropub CMS](https://github.com/luther-io/micropub-cms) and standard Micropub servers (including Micro.blog).
 
-*(The Xcode project and app targets are named `MPCMSStudio` / `MPCMSStudioShare`.)*
+*(The Xcode project and app targets are named `MicropubStudio` / `MicropubStudioShare`.)*
 
 ## Features
 
@@ -25,22 +25,22 @@ Native SwiftUI multiplatform (**iOS 27 + macOS 27**, Swift 6.4, zero third-party
 - **Offline Draft Queue (SwiftData)**:
   - Auto-saves local drafts and queued posts (with staged media) in SwiftData
   - Idempotent retries via `NWPathMonitor` and foreground auto-sync so already-uploaded attachments are never uploaded twice
-- **iOS + macOS Share Extension (`MPCMSStudioShare`)**:
+- **iOS + macOS Share Extension (`MicropubStudioShare`)**:
   - Share Safari webpages, Photos items, videos, or screenshots directly to your site or offline queue via shared App Groups and Keychain
 
 ## Project Layout
 
-- `Packages/MPCMSKit/` — Extension-safe Swift 6.4 library (models, IndieAuth 1.1, loopback server, Keychain, Micropub & Media clients, EXIF-preserving transcoder, clipboard media classifier, Markdown parser, SwiftData sync engine) + 53 Swift Testing tests
+- `Packages/MPCMSKit/` — Extension-safe Swift 6.4 library (models, IndieAuth 1.1, loopback server, Keychain, Micropub & Media clients, Read Later, on-device `LinkPresentation` page title lookup, EXIF-preserving transcoder, clipboard media classifier, Markdown parser, SwiftData sync engine) + 67 Swift Testing tests
 - `Apps/MPCMSStudio/` — Multiplatform SwiftUI app target (`io.luther.mpcms-studio`)
 - `Apps/ShareExtension/` — Multiplatform Share Extension target (`io.luther.mpcms-studio.share`)
-- `Apps/Config/` — Platform-split entitlements and Info.plists (TestFlight-ready)
+- `Apps/Config/` — Unified multiplatform entitlements, Info.plists, and optional local signing config (`Signing.xcconfig`)
 - `docs/isa/` — Ideal State Artifacts (ISAs) and Ideal State Criteria (ISCs)
 - `docs/universal-links.md` — Production HTTPS Universal Link & signing guide
 
 ## Running Locally Against Micropub CMS
 
 1. Start [Micropub CMS](https://github.com/luther-io/micropub-cms) locally (`http://localhost:8787`) and create a Site.
-2. Open `MPCMSStudio.xcodeproj` in **Xcode 27.3+**, select the `MPCMSStudio` scheme, and run on **My Mac** or an **iOS 27 Simulator**.
+2. Open `MicropubStudio.xcodeproj` in **Xcode 27.3+**, select the `MicropubStudio` scheme, and run on **My Mac** or an **iOS 27 Simulator**.
 3. Open **Advanced Setup…** on the Sign-In screen (or **Settings → Advanced Setup**) and enable **Allow Localhost & HTTP Dev Servers**.
 4. Enter your site's Sign-in Address (e.g. `http://localhost:8787/sites/garden/`), tap **Continue with IndieAuth**, and approve **Read & write** scopes.
 
@@ -51,16 +51,16 @@ Native SwiftUI multiplatform (**iOS 27 + macOS 27**, Swift 6.4, zero third-party
 swift test --package-path Packages/MPCMSKit
 
 # Build macOS (app + embedded Share Extension)
-xcodebuild build -project MPCMSStudio.xcodeproj -scheme MPCMSStudio -destination 'platform=macOS'
+xcodebuild build -project MicropubStudio.xcodeproj -scheme MicropubStudio -destination 'platform=macOS'
 
 # Build iOS Simulator (app + embedded Share Extension)
-xcodebuild build -project MPCMSStudio.xcodeproj -scheme MPCMSStudio -destination 'generic/platform=iOS Simulator'
+xcodebuild build -project MicropubStudio.xcodeproj -scheme MicropubStudio -destination 'generic/platform=iOS Simulator'
 ```
 
 ## Signing, TestFlight & Share Extension
 
-iOS entitlements (`Apps/Config/MPCMSStudio-iOS.entitlements` and `Apps/Config/ShareExtension-iOS.entitlements`) are preconfigured for TestFlight and Share Sheet sharing:
+Unified entitlements (`Apps/Config/MPCMSStudio.entitlements` and `Apps/Config/ShareExtension.entitlements`) and build-setting-managed macOS App Sandbox are preconfigured for TestFlight and Share Sheet sharing:
 - **App Groups**: `group.io.luther.mpcms-studio`
 - **Keychain Sharing**: `$(AppIdentifierPrefix)io.luther.mpcms-studio.shared`
 
-Select your Apple Developer Team on both `MPCMSStudio` and `MPCMSStudioShare` in Xcode's **Signing & Capabilities** tab before archiving for TestFlight. See [docs/universal-links.md](docs/universal-links.md) to configure HTTPS Universal Links.
+Copy `Apps/Config/LocalSigning.xcconfig.example` to `Apps/Config/LocalSigning.xcconfig` (gitignored) and set `DEVELOPMENT_TEAM = <TEAM_ID>`, or select your Apple Developer Team on both `MicropubStudio` and `MicropubStudioShare` in Xcode's **Signing & Capabilities** tab before archiving for TestFlight. See [docs/universal-links.md](docs/universal-links.md) to configure HTTPS Universal Links.

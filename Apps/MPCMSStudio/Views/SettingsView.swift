@@ -144,13 +144,8 @@ struct SettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
 
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 10) {
-                                accountActionButtons(for: account)
-                            }
-                            VStack(alignment: .leading, spacing: 8) {
-                                accountActionButtons(for: account)
-                            }
+                        WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            accountActionButtons(for: account)
                         }
                         .padding(.top, 4)
                     }
@@ -172,31 +167,28 @@ struct SettingsView: View {
             Task { await appState.refreshConfig(for: account) }
         }
         .buttonStyle(.bordered)
-        #if os(macOS)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
         .controlSize(.small)
-        #else
-        .frame(minHeight: 40)
-        #endif
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
 
         Button("Re-authorize") {
             reauthTarget = account
         }
         .buttonStyle(.bordered)
-        #if os(macOS)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
         .controlSize(.small)
-        #else
-        .frame(minHeight: 40)
-        #endif
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
 
         Button("Sign Out", role: .destructive) {
             accountPendingSignOut = account
         }
         .buttonStyle(.bordered)
-        #if os(macOS)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
         .controlSize(.small)
-        #else
-        .frame(minHeight: 40)
-        #endif
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
@@ -256,7 +248,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var aboutSection: some View {
         Section("About") {
-            LabeledContent("MPCMS Studio", value: appVersionString)
+            LabeledContent("Micropub Studio", value: appVersionString)
         }
     }
 }

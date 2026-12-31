@@ -29,6 +29,7 @@ struct ComposerView: View {
     private struct ContentFingerprint: Equatable {
         var accountID: UUID
         var postType: PostType
+        var visibility: PostVisibility
         var title: String
         var summary: String
         var content: String
@@ -56,6 +57,7 @@ struct ComposerView: View {
     @State private var existedInSwiftData = false
 
     @State private var postType: PostType = .note
+    @State private var visibility: PostVisibility = .public
     @State private var title: String = ""
     @State private var summary: String = ""
     @State private var content: String = ""
@@ -86,6 +88,8 @@ struct ComposerView: View {
     @State private var showDiscardConfirmation = false
     @State private var savedFingerprint: ContentFingerprint?
     @State private var didInitialize = false
+    @State private var titleLookup = PageTitleLookupController()
+    @State private var alternateAccountCategories: [String]?
     @FocusState private var isEditorFocused: Bool
 
     private var account: Account? {
@@ -104,6 +108,7 @@ struct ComposerView: View {
         ContentFingerprint(
             accountID: accountID,
             postType: postType,
+            visibility: visibility,
             title: title,
             summary: summary,
             content: content,
@@ -131,9 +136,40 @@ struct ComposerView: View {
             || !attachments.isEmpty
     }
 
+    private var availableVisibilities: [PostVisibility] {
+        ComposerVisibilityPolicy.availableVisibilities(
+            supportedVisibilities: account?.supportedVisibilities ?? [],
+            currentVisibility: visibility,
+            originalVisibility: originalPost?.visibility
+        )
+    }
+
+    private var showsVisibilityPicker: Bool {
+        !availableVisibilities.isEmpty
+    }
+
+    private var effectiveTargetVisibility: PostVisibility? {
+        ComposerVisibilityPolicy.effectiveTargetVisibility(
+            currentVisibility: visibility,
+            originalVisibility: originalPost?.visibility,
+            isEditingExistingPost: isEditingExistingPost,
+            supportedVisibilities: account?.supportedVisibilities ?? []
+        )
+    }
+
+    private var unsupportedVisibilityWarning: String? {
+        guard let account else { return nil }
+        return ComposerVisibilityPolicy.validationError(
+            effectiveVisibility: effectiveTargetVisibility,
+            supportedVisibilities: account.supportedVisibilities
+        )
+    }
+
     private var primaryActionLabel: String {
         if isEditingExistingPost { return "Update" }
-        return appState.defaultPostStatus == .draft ? "Save Draft" : "Publish"
+        if appState.defaultPostStatus == .draft { return "Save Draft" }
+        if visibility == .private { return "Save Private" }
+        return "Publish"
     }
 
     private var submittingButtonLabel: String {
@@ -162,7 +198,10 @@ struct ComposerView: View {
 
     private var suggestedTags: [String] {
         let trimmed = tagInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        return appState.availableTags.filter { cat in
+        let sourceTags = (accountID == appState.selectedAccount?.id)
+            ? appState.availableTags
+            : (alternateAccountCategories ?? [])
+        return sourceTags.filter { cat in
             !tags.contains(where: { $0.caseInsensitiveCompare(cat) == .orderedSame })
                 && (trimmed.isEmpty || cat.localizedCaseInsensitiveContains(trimmed))
         }
@@ -202,6 +241,7 @@ struct ComposerView: View {
                 }
             }
             .navigationTitle(isEditingExistingPost ? "Edit \(postType.displayName)" : "New \(postType.displayName)")
+            .navigationSubtitle(account?.siteName ?? "")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(isSubmitting)
@@ -349,10 +389,29 @@ struct ComposerView: View {
                     selectedPhotoItems = []
                 }
             }
-            .onChange(of: accountID) { _, _ in
+            .onChange(of: accountID) { _, newAccountID in
                 // Never carry another account's uploaded remoteURL across sites.
                 for idx in attachments.indices where attachments[idx].localRelativePath != nil {
                     attachments[idx].remoteURL = nil
+                }
+                if let acct = account {
+                    if postType == .video && !acct.supportsVideo {
+                        postType = .note
+                    }
+                }
+                if newAccountID == appState.selectedAccount?.id {
+                    alternateAccountCategories = nil
+                } else if let acct = appState.accounts.first(where: { $0.id == newAccountID }) {
+                    alternateAccountCategories = []
+                    Task {
+                        guard let token = try? appState.tokenStore.loadToken(forAccountID: acct.id),
+                              let fetched = try? await appState.micropubClient.fetchCategories(account: acct, token: token),
+                              self.accountID == newAccountID
+                        else { return }
+                        alternateAccountCategories = fetched.sorted {
+                            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+                        }
+                    }
                 }
             }
             .dropDestination(for: URL.self) { urls, _ in
@@ -379,6 +438,29 @@ struct ComposerView: View {
             #endif
             .onDisappear {
                 noticeDismissTask?.cancel()
+                titleLookup.cancel()
+            }
+            .onChange(of: postType) { _, newType in
+                if newType != .bookmark {
+                    titleLookup.cancel()
+                } else if !bookmarkOf.isEmpty {
+                    titleLookup.urlDidChange(
+                        bookmarkOf,
+                        getCurrentTitle: { title },
+                        setTitle: { title = $0 }
+                    )
+                }
+            }
+            .onChange(of: bookmarkOf) { _, newURL in
+                guard postType == .bookmark else { return }
+                titleLookup.urlDidChange(
+                    newURL,
+                    getCurrentTitle: { title },
+                    setTitle: { title = $0 }
+                )
+            }
+            .onChange(of: title) { _, newTitle in
+                titleLookup.noteTitleChanged(newTitle)
             }
             .onAppear {
                 if !didInitialize {
@@ -388,6 +470,9 @@ struct ComposerView: View {
                 }
                 if appState.categories.isEmpty {
                     Task { await appState.refreshCategories() }
+                }
+                if account?.supportedVisibilities.isEmpty == true {
+                    Task { await appState.refreshConfigSilentlyIfNeeded() }
                 }
             }
             .task(id: currentFingerprint) {
@@ -409,18 +494,32 @@ struct ComposerView: View {
                     previewModePicker
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
+                    WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 6) {
                         topBarPickers
+                    }
+                    HStack(spacing: 12) {
+                        previewModePicker
                         Spacer()
                         autoSaveStatusLabel
                     }
-                    previewModePicker
                 }
             }
             .padding(.horizontal)
             .padding(.top, 10)
 
             submissionStatusBanner
+
+            if let unsupportedVisibilityWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.slash")
+                        .foregroundStyle(.orange)
+                    Text(unsupportedVisibilityWarning)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                }
+                .padding(.horizontal)
+            }
 
             if let composerNotice {
                 HStack(spacing: 8) {
@@ -456,6 +555,41 @@ struct ComposerView: View {
 
     @ViewBuilder
     private var topBarPickers: some View {
+        if let acct = account {
+            if appState.accounts.count > 1, !isEditingExistingPost, !hasRemoteOnlyAttachment {
+                Menu {
+                    ForEach(appState.accounts) { item in
+                        Button {
+                            accountID = item.id
+                        } label: {
+                            Label(
+                                item.siteName,
+                                systemImage: item.id == acct.id
+                                    ? "checkmark"
+                                    : (item.isMicroBlog ? "bubble.left.and.text.bubble.right.fill" : "globe")
+                            )
+                        }
+                    }
+                } label: {
+                    SiteBadgePill(account: acct, showChevron: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Destination site: \(acct.siteName)")
+                .accessibilityHint("Choose which site to publish this post to")
+                .help("Select destination site")
+            } else {
+                SiteBadgePill(account: acct, showChevron: false)
+                    .accessibilityLabel("Site: \(acct.siteName)")
+                    .help(
+                        isEditingExistingPost
+                            ? "Editing existing post on \(acct.siteName)"
+                            : (hasRemoteOnlyAttachment
+                                ? "Cannot change site after attaching remote media"
+                                : "Publishing to \(acct.siteName)")
+                    )
+            }
+        }
+
         Picker("Post Type", selection: $postType) {
             ForEach(availablePostTypes) { type in
                 Label(type.displayName, systemImage: type.systemImage).tag(type)
@@ -463,20 +597,21 @@ struct ComposerView: View {
         }
         .pickerStyle(.menu)
         .labelsHidden()
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("Post type")
         .help("Select post type")
 
-        if appState.accounts.count > 1, !isEditingExistingPost {
-            Picker("Destination Site", selection: $accountID) {
-                ForEach(appState.accounts) { acct in
-                    Text(acct.siteName).tag(acct.id)
+        if showsVisibilityPicker {
+            Picker("Visibility", selection: $visibility) {
+                ForEach(availableVisibilities) { option in
+                    Label(option.displayName, systemImage: option.systemImage).tag(option)
                 }
             }
             .pickerStyle(.menu)
             .labelsHidden()
-            .disabled(hasRemoteOnlyAttachment)
-            .accessibilityLabel("Destination site")
-            .help(hasRemoteOnlyAttachment ? "Cannot change site after attaching remote media" : "Select destination site")
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Post visibility")
+            .help("Select who can see this post")
         }
     }
 
@@ -650,6 +785,18 @@ struct ComposerView: View {
     private var previewColumn: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if showsVisibilityPicker && visibility != .public {
+                    Label(visibility.displayName, systemImage: visibility.systemImage)
+                        .font(.caption.weight(.semibold))
+                        .fontDesign(.rounded)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            (visibility == .private ? Color("TypeBookmark") : StudioTheme.amber).opacity(0.18),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(visibility == .private ? Color("TypeBookmark") : StudioTheme.amber)
+                }
                 if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(title)
                         .font(postType == .article ? StudioTheme.editorialPreviewTitle : StudioTheme.friendlyTitle)
@@ -772,9 +919,44 @@ struct ComposerView: View {
         }
 
         if postType == .article || postType == .bookmark || !title.isEmpty {
-            TextField("Title", text: $title)
+            HStack(spacing: 8) {
+                TextField(
+                    "Title",
+                    text: $title,
+                    prompt: Text(
+                        postType == .bookmark && titleLookup.isLookingUp
+                            ? "Looking up page title…"
+                            : "Title"
+                    )
+                )
                 .font(.title3.weight(.semibold))
                 .textFieldStyle(.roundedBorder)
+
+                if postType == .bookmark {
+                    if titleLookup.isLookingUp {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Looking up page title")
+                    } else if PageTitleLookupController.parseLookupURL(bookmarkOf) != nil {
+                        Button {
+                            fetchBookmarkTitleManually()
+                        } label: {
+                            Label("Fetch Title", systemImage: "text.magnifyingglass")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 10))
+                        .controlSize(.small)
+                        #if os(iOS)
+                        .labelStyle(.iconOnly)
+                        .accessibilityLabel("Fetch page title")
+                        #endif
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help("Pull page title from bookmark URL")
+                        .disabled(isSubmitting)
+                    }
+                }
+            }
         }
 
         if postType == .article || !summary.isEmpty {
@@ -801,15 +983,14 @@ struct ComposerView: View {
         Button(action: action) {
             Image(systemName: icon)
                 #if os(iOS)
-                .frame(minWidth: 36, minHeight: 36)
+                .frame(minWidth: 28, minHeight: 26)
                 #else
                 .frame(minWidth: 28, minHeight: 24)
                 #endif
         }
         .buttonStyle(.bordered)
-        #if os(macOS)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
         .controlSize(.small)
-        #endif
         .help(label)
         .accessibilityLabel(label)
     }
@@ -826,50 +1007,22 @@ struct ComposerView: View {
 
     private var attachmentsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Media Attachments")
-                    .font(StudioTheme.friendlySubheadline)
-                Spacer()
-
-                #if os(macOS)
-                Button {
-                    pasteMediaFromClipboard(showEmptyNotice: true)
-                } label: {
-                    Label("Paste", systemImage: "doc.on.clipboard")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Media Attachments")
+                        .font(StudioTheme.friendlySubheadline)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer()
+                    attachmentActionButtons
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Paste image from clipboard (⌘V)")
-                #else
-                PasteButton(payloadType: PastedImageData.self) { items in
-                    importPastedImages(items)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Media Attachments")
+                        .font(StudioTheme.friendlySubheadline)
+                    WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        attachmentActionButtons
+                    }
                 }
-                .buttonBorderShape(.roundedRectangle)
-                .labelStyle(.titleAndIcon)
-                #endif
-
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 10,
-                    matching: account?.supportsVideo == true ? .any(of: [.images, .videos]) : .images,
-                    photoLibrary: .shared()
-                ) {
-                    Label("Photos", systemImage: "photo.badge.plus")
-                }
-                .buttonStyle(.bordered)
-                #if os(macOS)
-                .controlSize(.small)
-                #endif
-
-                Button {
-                    isShowingFileImporter = true
-                } label: {
-                    Label("Files", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.bordered)
-                #if os(macOS)
-                .controlSize(.small)
-                #endif
             }
 
             if !attachments.isEmpty {
@@ -940,6 +1093,56 @@ struct ComposerView: View {
         }
     }
 
+    @ViewBuilder
+    private var attachmentActionButtons: some View {
+        #if os(macOS)
+        Button {
+            pasteMediaFromClipboard(showEmptyNotice: true)
+        } label: {
+            Label("Paste", systemImage: "doc.on.clipboard")
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Paste image from clipboard (⌘V)")
+        #else
+        PasteButton(payloadType: PastedImageData.self) { items in
+            importPastedImages(items)
+        }
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .controlSize(.small)
+        .labelStyle(.titleAndIcon)
+        .fixedSize(horizontal: true, vertical: false)
+        #endif
+
+        PhotosPicker(
+            selection: $selectedPhotoItems,
+            maxSelectionCount: 10,
+            matching: account?.supportsVideo == true ? .any(of: [.images, .videos]) : .images,
+            photoLibrary: .shared()
+        ) {
+            Label("Photos", systemImage: "photo.badge.plus")
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+
+        Button {
+            isShowingFileImporter = true
+        } label: {
+            Label("Files", systemImage: "folder.badge.plus")
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
     private var tagsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Tags")
@@ -955,6 +1158,10 @@ struct ComposerView: View {
                     .onSubmit { addTagFromInput() }
                 Button("Add") { addTagFromInput() }
                     .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 10))
+                    .controlSize(.small)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -999,9 +1206,9 @@ struct ComposerView: View {
                                 tagInput = ""
                             }
                             .buttonStyle(.bordered)
-                            #if os(macOS)
                             .controlSize(.small)
-                            #endif
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .accessibilityLabel("Add tag \(suggestion)")
                         }
                         if !showAllSuggestedTags && suggestedTags.count > 12 {
@@ -1086,6 +1293,7 @@ struct ComposerView: View {
             self.draftID = newDraftID
             self.accountID = acctID
             self.existedInSwiftData = false
+            self.visibility = .public
             if let initialType {
                 self.postType = initialType
             } else {
@@ -1114,6 +1322,7 @@ struct ComposerView: View {
             self.originalPost = post
             self.existedInSwiftData = false
             self.postType = post.type
+            self.visibility = post.visibility ?? .public
             self.title = post.title ?? ""
             self.summary = post.summary ?? ""
             self.content = post.content
@@ -1142,6 +1351,7 @@ struct ComposerView: View {
                         altText: $0.alt ?? ""
                     )
                 }
+            titleLookup.seedInitialURL(self.bookmarkOf)
 
         case .editDraft(let id):
             let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == id })
@@ -1153,6 +1363,7 @@ struct ComposerView: View {
                 self.originalPost = snap.originalPost
                 self.existedInSwiftData = true
                 self.postType = snap.postType
+                self.visibility = snap.targetVisibility ?? .public
                 self.title = snap.title
                 self.summary = snap.summary
                 self.content = snap.content
@@ -1166,6 +1377,35 @@ struct ComposerView: View {
                     self.useCustomPublishDate = true
                     self.publishDate = pub
                 }
+                titleLookup.seedInitialURL(self.bookmarkOf)
+            }
+        }
+        if !self.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            titleLookup.seedExistingTitle(self.title)
+        }
+    }
+
+    private func fetchBookmarkTitleManually() {
+        guard postType == .bookmark,
+              let parsed = PageTitleLookupController.parseLookupURL(bookmarkOf)
+        else {
+            return
+        }
+        let targetRaw = bookmarkOf
+        let host = parsed.host ?? targetRaw
+        Task {
+            let outcome = await titleLookup.fetchNow(
+                for: targetRaw,
+                getCurrentTitle: { title },
+                setTitle: { title = $0 }
+            )
+            switch outcome {
+            case .found, .cancelled:
+                break
+            case .siteNameOnly(let raw):
+                showTransientNotice("Only got the site name “\(raw)” from \(host) — enter a title manually.")
+            case .unavailable:
+                showTransientNotice("Couldn't fetch a page title from \(host) — enter one manually.")
             }
         }
     }
@@ -1249,6 +1489,12 @@ struct ComposerView: View {
         {
             return "Write some content or attach media before publishing."
         }
+        if let visibilityError = ComposerVisibilityPolicy.validationError(
+            effectiveVisibility: effectiveTargetVisibility,
+            supportedVisibilities: account?.supportedVisibilities ?? []
+        ) {
+            return visibilityError
+        }
         return nil
     }
 
@@ -1267,6 +1513,7 @@ struct ComposerView: View {
             inReplyTo: postType == .reply ? inReplyTo : "",
             tags: tags,
             targetStatus: targetStatus,
+            targetVisibility: effectiveTargetVisibility,
             publishedAt: useCustomPublishDate ? publishDate : nil,
             attachments: attachments,
             syncState: syncState,
@@ -1307,6 +1554,7 @@ struct ComposerView: View {
 
     private func submit(targetStatus: PostStatus) {
         guard !isSubmitting else { return }
+        titleLookup.cancel()
         composerError = nil
         composerNotice = nil
 
@@ -1352,12 +1600,20 @@ struct ComposerView: View {
                     }
                 )
                 let siteName = account?.siteName ?? "site"
+                let savedPrivately = !isEditingExistingPost && targetStatus == .published && effectiveTargetVisibility == .private
                 let successMessage = isEditingExistingPost
                     ? "Post updated on \(siteName)"
-                    : (targetStatus == .draft ? "Saved server draft to \(siteName)" : "Published to \(siteName)")
+                    : (targetStatus == .draft
+                        ? "Saved server draft to \(siteName)"
+                        : (savedPrivately ? "Saved privately to \(siteName)" : "Published to \(siteName)"))
                 submissionPhase = .succeeded(successMessage)
                 await appState.refreshPosts()
                 await appState.refreshCategories()
+                if account?.supportsPrivateVisibility == true,
+                   effectiveTargetVisibility == .private || originalPost?.visibility == .private
+                {
+                    await appState.refreshReadLater()
+                }
                 appState.showInfoToast(successMessage)
                 try? await Task.sleep(for: .milliseconds(450))
                 isSubmitting = false

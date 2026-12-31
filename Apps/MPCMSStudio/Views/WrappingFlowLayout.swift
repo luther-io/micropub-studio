@@ -13,7 +13,12 @@ struct WrappingFlowLayout: Layout {
         var totalWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let idealSize = subview.sizeThatFits(.unspecified)
+            let size: CGSize = if maxWidth.isFinite, idealSize.width > maxWidth {
+                subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            } else {
+                idealSize
+            }
             if currentX > 0, currentX + size.width > maxWidth {
                 currentX = 0
                 currentY += lineHeight + verticalSpacing
@@ -28,12 +33,18 @@ struct WrappingFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
         var currentX = bounds.minX
         var currentY = bounds.minY
         var lineHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let idealSize = subview.sizeThatFits(.unspecified)
+            let size: CGSize = if maxWidth.isFinite, idealSize.width > maxWidth {
+                subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            } else {
+                idealSize
+            }
             if currentX > bounds.minX, currentX + size.width > bounds.maxX {
                 currentX = bounds.minX
                 currentY += lineHeight + verticalSpacing

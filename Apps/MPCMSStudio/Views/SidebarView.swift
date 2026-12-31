@@ -97,6 +97,17 @@ struct SidebarView: View {
                             Label(section.title, systemImage: section.systemImage)
                                 .fontDesign(.rounded)
                             Spacer()
+                            if section == .readLater, !appState.readLaterBookmarks.isEmpty {
+                                Text("\(appState.readLaterBookmarks.count)")
+                                    .font(.caption2.bold())
+                                    .fontDesign(.rounded)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color("TypeBookmark").opacity(0.18), in: Capsule())
+                                    .accessibilityLabel(
+                                        "\(appState.readLaterBookmarks.count) saved link\(appState.readLaterBookmarks.count == 1 ? "" : "s")"
+                                    )
+                            }
                             if section == .drafts, !activeAccountDrafts.isEmpty {
                                 if hasFailedDrafts {
                                     Image(systemName: "exclamationmark.circle.fill")
@@ -131,7 +142,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle("MPCMS Studio")
+        .navigationTitle("Micropub Studio")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()

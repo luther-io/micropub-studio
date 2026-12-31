@@ -98,7 +98,11 @@ struct PostDetailView: View {
                     syndicationSection
                 }
             }
+            #if os(iOS)
+            .padding(16)
+            #else
             .padding(24)
+            #endif
             .frame(maxWidth: 780, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -115,6 +119,7 @@ struct PostDetailView: View {
             inlineEditError = nil
         }
         .navigationTitle(post.type.detailedName)
+        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -181,6 +186,8 @@ struct PostDetailView: View {
                     Label("Draft", systemImage: "doc.badge.clock")
                         .font(.caption.weight(.semibold))
                         .fontDesign(.rounded)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(StudioTheme.amber, in: Capsule())
@@ -196,6 +203,11 @@ struct PostDetailView: View {
             }
 
             WrappingFlowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
+                if let siteName = appState.selectedAccount?.siteName {
+                    Text(verbatim: siteName)
+                        .fontWeight(.medium)
+                    Text("·")
+                }
                 Text(post.published.formatted(date: .abbreviated, time: .shortened))
                 if let updated = post.updated, updated.timeIntervalSince(post.published) > 60 {
                     Text("· Updated \(updated.formatted(date: .abbreviated, time: .shortened))")
@@ -714,31 +726,27 @@ struct PostDetailView: View {
             .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
 
             if editingPhotoIndex == index {
-                HStack(spacing: 8) {
-                    TextField("Photo caption / alt text…", text: $draftPhotoAlt)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout)
-                        .disabled(isSavingPhotoAlt)
-                        .onSubmit { saveInlinePhotoAlt(for: photo) }
-                    Button("Cancel") {
-                        editingPhotoIndex = nil
-                        inlineEditError = nil
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        TextField("Photo caption / alt text…", text: $draftPhotoAlt)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout)
+                            .frame(minWidth: 200)
+                            .disabled(isSavingPhotoAlt)
+                            .onSubmit { saveInlinePhotoAlt(for: photo) }
+                        inlinePhotoAltActionButtons(for: photo)
                     }
-                    .controlSize(.small)
-                    .disabled(isSavingPhotoAlt)
-                    Button {
-                        saveInlinePhotoAlt(for: photo)
-                    } label: {
-                        if isSavingPhotoAlt {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Text("Save")
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Photo caption / alt text…", text: $draftPhotoAlt)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout)
+                            .disabled(isSavingPhotoAlt)
+                            .onSubmit { saveInlinePhotoAlt(for: photo) }
+                        HStack(spacing: 8) {
+                            Spacer()
+                            inlinePhotoAltActionButtons(for: photo)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(isSavingPhotoAlt)
                 }
                 .padding(10)
                 .studioCard(cornerRadius: 10, tint: StudioTheme.accent)
@@ -771,6 +779,35 @@ struct PostDetailView: View {
                 .buttonStyle(.borderless)
             }
         }
+    }
+
+    @ViewBuilder
+    private func inlinePhotoAltActionButtons(for photo: MediaReference) -> some View {
+        Button("Cancel") {
+            editingPhotoIndex = nil
+            inlineEditError = nil
+        }
+        .controlSize(.small)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(isSavingPhotoAlt)
+
+        Button {
+            saveInlinePhotoAlt(for: photo)
+        } label: {
+            if isSavingPhotoAlt {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Text("Save")
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(isSavingPhotoAlt)
     }
 
     private func photoNavButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {

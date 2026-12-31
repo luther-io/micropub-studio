@@ -70,14 +70,14 @@ And return a simple fallback page at `/callback` in case a user opens the URL ou
 
 ## 3. Enable Entitlements in Xcode
 
-In `MPCMSStudio.xcodeproj`, select the `MPCMSStudio` target → **Signing & Capabilities**:
+In `MicropubStudio.xcodeproj`, select the `MicropubStudio` target → **Signing & Capabilities**:
 
-1. Set your **Development Team** on both `MPCMSStudio` and `MPCMSStudioShare`.
-2. Add **Associated Domains** on `MPCMSStudio`:
+1. Set your **Development Team** on both `MicropubStudio` and `MicropubStudioShare` (or configure `DEVELOPMENT_TEAM` in the gitignored `Apps/Config/LocalSigning.xcconfig`).
+2. Add **Associated Domains** on `MicropubStudio`:
    - `applinks:studio.example.com`
-3. Verify **App Groups** (already configured in iOS entitlements for both targets):
+3. Verify **App Groups** (already configured in entitlements for both targets):
    - `group.io.luther.mpcms-studio`
-4. Verify **Keychain Sharing** (already configured in iOS entitlements for both targets):
+4. Verify **Keychain Sharing** (already configured in entitlements for both targets):
    - `io.luther.mpcms-studio.shared`
 
 ---

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct ShareComposerView: View {
     enum DeliveryMode: String, CaseIterable, Identifiable {
+        case readLater = "Read Later (Private)"
         case publishNow = "Publish Now"
         case serverDraft = "Server Draft"
         case offlineQueue = "Queue Offline"
@@ -31,8 +32,20 @@ struct ShareComposerView: View {
     @State private var isSubmitting = false
     @State private var uploadProgress: Double?
     @State private var errorMessage: String?
+    @State private var titleLookup = PageTitleLookupController()
+    @State private var didBootstrap = false
 
     private let tokenStore = KeychainTokenStore(accessGroup: KeychainTokenStore.sharedAccessGroup)
+
+    private var isReadLaterMode: Bool {
+        deliveryMode == .readLater
+    }
+
+    private var hasOmittedReadLaterFields: Bool {
+        !commentary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !attachments.isEmpty
+            || !parsedTags().isEmpty
+    }
 
     private var selectedAccount: Account? {
         if let selectedAccountID, let match = accounts.first(where: { $0.id == selectedAccountID }) {
@@ -41,10 +54,28 @@ struct ShareComposerView: View {
         return accounts.first
     }
 
+    private var availableDeliveryModes: [DeliveryMode] {
+        if postType == .bookmark {
+            return [.readLater, .publishNow, .serverDraft, .offlineQueue]
+        }
+        return [.publishNow, .serverDraft, .offlineQueue]
+    }
+
     private var canSubmit: Bool {
         guard let account = selectedAccount, !isSubmitting else { return false }
+        if deliveryMode == .readLater {
+            return account.supportsPrivateVisibility && account.canCreate
+        }
         if deliveryMode == .offlineQueue { return true }
         return account.canCreate
+    }
+
+    private var confirmButtonTitle: String {
+        switch deliveryMode {
+        case .readLater: "Save"
+        case .offlineQueue: "Queue"
+        case .publishNow, .serverDraft: "Post"
+        }
     }
 
     private var availableTypes: [PostType] {
@@ -62,14 +93,14 @@ struct ShareComposerView: View {
                     ContentUnavailableView(
                         "No Connected Sites",
                         systemImage: "person.crop.circle.badge.exclamationmark",
-                        description: Text("Open MPCMS Studio and sign in with IndieAuth to share posts from other apps.")
+                        description: Text("Open Micropub Studio and sign in with IndieAuth to share posts from other apps.")
                     )
                     .padding()
                 } else {
                     composerForm
                 }
             }
-            .navigationTitle("Share to MPCMS")
+            .navigationTitle("Share to Micropub Studio")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -88,7 +119,7 @@ struct ShareComposerView: View {
                             if isSubmitting {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Text(deliveryMode == .offlineQueue ? "Queue" : "Post")
+                                Text(confirmButtonTitle)
                                     .fontWeight(.semibold)
                             }
                         }
@@ -108,7 +139,7 @@ struct ShareComposerView: View {
             if let account = selectedAccount, !account.canCreate {
                 Section {
                     Label(
-                        "This site is signed in with read-only scopes. Re-authorize in MPCMS Studio to publish, or choose Queue Offline.",
+                        "This site is signed in with read-only scopes. Re-authorize in Micropub Studio to publish, or choose Queue Offline.",
                         systemImage: "lock.fill"
                     )
                     .font(.caption)
@@ -133,6 +164,8 @@ struct ShareComposerView: View {
                             Text(account.siteName).tag(Optional(account.id))
                         }
                     }
+                } else if let account = selectedAccount {
+                    LabeledContent("Site", value: account.siteName)
                 }
 
                 Picker("Post Type", selection: $postType) {
@@ -142,9 +175,20 @@ struct ShareComposerView: View {
                 }
 
                 Picker("Action", selection: $deliveryMode) {
-                    ForEach(DeliveryMode.allCases) { mode in
+                    ForEach(availableDeliveryModes) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
+                }
+            }
+
+            if deliveryMode == .readLater, selectedAccount?.supportsPrivateVisibility != true {
+                Section {
+                    Label(
+                        "This site does not advertise private visibility in q=config. Saving to Read Later is disabled so this link won't be published publicly. Open Micropub Studio → Settings → Refresh Config if your server was recently updated.",
+                        systemImage: "lock.slash"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                 }
             }
 
@@ -166,52 +210,86 @@ struct ShareComposerView: View {
             }
 
             if postType == .bookmark || !title.isEmpty {
-                Section("Title") {
-                    TextField("Title", text: $title)
-                }
-            }
-
-            Section("Content") {
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $commentary)
-                        .frame(minHeight: 110)
-                        .accessibilityLabel("Post commentary")
-                    if commentary.isEmpty {
-                        Text("Add commentary or notes…")
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 8)
-                            .padding(.leading, 4)
-                            .allowsHitTesting(false)
+                Section {
+                    HStack(spacing: 8) {
+                        TextField(
+                            "Title",
+                            text: $title,
+                            prompt: Text(
+                                postType == .bookmark && titleLookup.isLookingUp
+                                    ? "Looking up page title…"
+                                    : "Title"
+                            )
+                        )
+                        if postType == .bookmark && titleLookup.isLookingUp {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityLabel("Looking up page title")
+                        }
+                    }
+                } header: {
+                    Text("Title")
+                } footer: {
+                    if isReadLaterMode {
+                        Text("Saved privately to Read Later with URL and title only.")
                     }
                 }
             }
 
-            if !attachments.isEmpty {
-                Section("Attachments (\(attachments.count))") {
-                    ForEach($attachments) { $att in
-                        HStack(alignment: .top, spacing: 10) {
-                            ShareThumbnailView(attachment: att, storage: storage)
-                                .frame(width: 52, height: 52)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(att.filename, systemImage: att.kind == .video ? "video" : "photo")
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                TextField("Alt text for \(att.filename)", text: $att.altText)
-                                    .font(.caption)
-                                    .accessibilityLabel("Alt text for \(att.filename)")
+            if isReadLaterMode, hasOmittedReadLaterFields {
+                Section {
+                    Label(
+                        "Read Later saves only the URL and title privately. Switch Action to Publish Now, Server Draft, or Queue Offline to include commentary, tags, or attachments.",
+                        systemImage: "info.circle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                }
+            }
+
+            if !isReadLaterMode {
+                Section("Content") {
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $commentary)
+                            .frame(minHeight: 110)
+                            .accessibilityLabel("Post commentary")
+                        if commentary.isEmpty {
+                            Text("Add commentary or notes…")
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 8)
+                                .padding(.leading, 4)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+
+                if !attachments.isEmpty {
+                    Section("Attachments (\(attachments.count))") {
+                        ForEach($attachments) { $att in
+                            HStack(alignment: .top, spacing: 10) {
+                                ShareThumbnailView(attachment: att, storage: storage)
+                                    .frame(width: 52, height: 52)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label(att.filename, systemImage: att.kind == .video ? "video" : "photo")
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    TextField("Alt text for \(att.filename)", text: $att.altText)
+                                        .font(.caption)
+                                        .accessibilityLabel("Alt text for \(att.filename)")
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            Section("Tags") {
-                TextField("comma-separated tags", text: $tagsText)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
+                Section("Tags") {
+                    TextField("comma-separated tags", text: $tagsText)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                }
             }
 
             if let uploadProgress {
@@ -234,6 +312,18 @@ struct ShareComposerView: View {
         .formStyle(.grouped)
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: postType) { oldValue, newValue in
+            if newValue != .bookmark {
+                titleLookup.cancel()
+                if deliveryMode == .readLater {
+                    deliveryMode = .publishNow
+                }
+            } else if !targetURL.isEmpty {
+                titleLookup.urlDidChange(
+                    targetURL,
+                    getCurrentTitle: { title },
+                    setTitle: { title = $0 }
+                )
+            }
             // Make URL visible in commentary immediately when switching a shared URL to Note.
             if newValue == .note, (oldValue == .bookmark || oldValue == .reply),
                !targetURL.isEmpty, !commentary.contains(targetURL)
@@ -241,16 +331,32 @@ struct ShareComposerView: View {
                 commentary = commentary.isEmpty ? targetURL : "\(commentary)\n\n\(targetURL)"
             }
         }
+        .onChange(of: targetURL) { _, newURL in
+            guard postType == .bookmark else { return }
+            titleLookup.urlDidChange(
+                newURL,
+                getCurrentTitle: { title },
+                setTitle: { title = $0 }
+            )
+        }
+        .onChange(of: title) { _, newTitle in
+            titleLookup.noteTitleChanged(newTitle)
+        }
+        .onDisappear {
+            titleLookup.cancel()
+        }
     }
 
     private func bootstrap() {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+
         let settings = storage.loadSettings()
         accounts = settings.accounts
         selectedAccountID = settings.selectedAccountID ?? settings.accounts.first?.id
         includeGPSLocation = settings.includeGPSLocation
         deliveryMode = settings.defaultPostStatus == .draft ? .serverDraft : .publishNow
 
-        title = initialPayload.title
         commentary = initialPayload.text
         attachments = initialPayload.attachments
         warnings = initialPayload.warnings
@@ -258,12 +364,21 @@ struct ShareComposerView: View {
         if let url = initialPayload.sharedURL {
             targetURL = url.absoluteString
             postType = .bookmark
-        } else if attachments.contains(where: { $0.kind == .video }) {
-            postType = .video
-        } else if !attachments.isEmpty {
-            postType = .photo
+            titleLookup.seedSharedURL(
+                url,
+                incomingTitle: initialPayload.title,
+                getCurrentTitle: { title },
+                setTitle: { title = $0 }
+            )
         } else {
-            postType = .note
+            title = initialPayload.title
+            if attachments.contains(where: { $0.kind == .video }) {
+                postType = .video
+            } else if !attachments.isEmpty {
+                postType = .photo
+            } else {
+                postType = .note
+            }
         }
     }
 
@@ -276,6 +391,7 @@ struct ShareComposerView: View {
 
     private func submit() {
         guard let account = selectedAccount, !isSubmitting else { return }
+        titleLookup.cancel()
         errorMessage = nil
 
         if postType == .bookmark || postType == .reply {
@@ -284,6 +400,70 @@ struct ShareComposerView: View {
                 errorMessage = "Enter a valid http:// or https:// URL."
                 return
             }
+        }
+
+        if deliveryMode == .readLater {
+            guard account.supportsPrivateVisibility else {
+                errorMessage = ReadLaterError.privateVisibilityUnsupported.localizedDescription
+                return
+            }
+            let trimmed = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: trimmed), SecureRedirectPolicy.isHTTPOrHTTPS(url) else {
+                errorMessage = ReadLaterError.invalidURL.localizedDescription
+                return
+            }
+            isSubmitting = true
+            Task {
+                defer { isSubmitting = false }
+                do {
+                    guard let token = try tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
+                        errorMessage = DraftSyncError.missingAccessToken.localizedDescription
+                        return
+                    }
+                    let client = ReadLaterClient()
+                    _ = try await client.saveBookmark(
+                        account: account,
+                        token: token,
+                        url: url,
+                        title: title
+                    )
+                    storage.cleanupDraftMedia(draftID: initialPayload.draftID)
+                    onFinish()
+                } catch {
+                    if DraftSyncEngine.isTransientNetworkError(error) {
+                        // Queue offline explicitly as private so it never publishes publicly.
+                        let privateSnapshot = DraftSnapshot(
+                            id: initialPayload.draftID,
+                            accountID: account.id,
+                            postType: .bookmark,
+                            title: title,
+                            bookmarkOf: url.absoluteString,
+                            targetStatus: .published,
+                            targetVisibility: .private,
+                            syncState: .queued
+                        )
+                        do {
+                            let container = try storage.makeModelContainer()
+                            let context = ModelContext(container)
+                            let targetID = privateSnapshot.id
+                            let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == targetID })
+                            if let existing = try context.fetch(descriptor).first {
+                                existing.apply(snapshot: privateSnapshot)
+                            } else {
+                                context.insert(LocalDraft(snapshot: privateSnapshot))
+                            }
+                            try context.save()
+                            storage.cleanupDraftMedia(draftID: initialPayload.draftID)
+                            onFinish()
+                        } catch let storageError {
+                            errorMessage = "You appear to be offline and this private bookmark could not be queued locally: \(storageError.localizedDescription)"
+                        }
+                    } else {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+            return
         }
 
         let targetStatus: PostStatus = (deliveryMode == .serverDraft) ? .draft : .published

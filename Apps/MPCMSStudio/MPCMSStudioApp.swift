@@ -30,7 +30,7 @@ struct MPCMSStudioApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("MPCMS Studio", id: "main") {
+        WindowGroup("Micropub Studio", id: "main") {
             RootView()
                 .environment(appState)
                 .modelContainer(modelContainer)
@@ -71,6 +71,17 @@ private struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.pasteImageAction) private var pasteImageAction
 
+    private var editableSelectedPost: MicropubPost? {
+        switch appState.selectedSection {
+        case .posts:
+            appState.selectedPost
+        case .readLater:
+            appState.selectedReadLaterBookmark
+        case .drafts, .media:
+            nil
+        }
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Post") {
@@ -103,6 +114,8 @@ private struct AppCommands: Commands {
                     switch appState.selectedSection {
                     case .posts:
                         await appState.refreshPosts()
+                    case .readLater:
+                        await appState.refreshReadLater(showToastOnSuccess: true)
                     case .media:
                         await appState.refreshMedia()
                     case .drafts:
@@ -115,22 +128,24 @@ private struct AppCommands: Commands {
 
             Button("Edit Selected Post") {
                 if let accountID = appState.selectedAccount?.id,
-                   let post = appState.selectedPost
+                   let post = editableSelectedPost
                 {
                     openWindow(id: "composer", value: ComposerRoute.editPost(accountID: accountID, post: post))
                 }
             }
             .keyboardShortcut("e", modifiers: .command)
-            .disabled(appState.selectedPost == nil || appState.selectedAccount?.canUpdate != true)
+            .disabled(editableSelectedPost == nil || appState.selectedAccount?.canUpdate != true)
 
             Divider()
 
             Button("Posts") { appState.selectedSection = .posts }
                 .keyboardShortcut("1", modifiers: .command)
-            Button("Drafts & Queue") { appState.selectedSection = .drafts }
+            Button("Read Later") { appState.selectedSection = .readLater }
                 .keyboardShortcut("2", modifiers: .command)
-            Button("Media Library") { appState.selectedSection = .media }
+            Button("Drafts & Queue") { appState.selectedSection = .drafts }
                 .keyboardShortcut("3", modifiers: .command)
+            Button("Media Library") { appState.selectedSection = .media }
+                .keyboardShortcut("4", modifiers: .command)
         }
     }
 }

@@ -93,9 +93,13 @@ struct RootView: View {
         }
         .task(id: appState.selectedAccountID) {
             guard appState.selectedAccount != nil else { return }
+            async let configLoad: Void = appState.refreshConfigSilentlyIfNeeded()
             async let postsLoad: Void = appState.refreshPosts()
             async let categoriesLoad: Void = appState.refreshCategories()
-            _ = await (postsLoad, categoriesLoad)
+            _ = await (configLoad, postsLoad, categoriesLoad)
+            if appState.selectedAccount?.supportsPrivateVisibility == true {
+                await appState.refreshReadLater()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active, appState.selectedAccount != nil else { return }
@@ -110,6 +114,8 @@ struct RootView: View {
         switch appState.selectedSection {
         case .posts:
             PostsListView(onOpenComposer: openComposer)
+        case .readLater:
+            ReadLaterListView(onOpenComposer: openComposer)
         case .drafts:
             DraftQueueView(onOpenComposer: openComposer)
         case .media:
@@ -128,6 +134,18 @@ struct RootView: View {
                     "Select a Post",
                     systemImage: "doc.text",
                     description: Text("Choose a post from the list or compose a new one.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(StudioTheme.canvas)
+            }
+        case .readLater:
+            if let bookmark = appState.selectedReadLaterBookmark {
+                ReadLaterDetailView(bookmark: bookmark, onOpenComposer: openComposer)
+            } else {
+                ContentUnavailableView(
+                    "Select a Saved Link",
+                    systemImage: "bookmark.circle",
+                    description: Text("Choose a private bookmark to read, share with a note, reply to, or delete.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(StudioTheme.canvas)
@@ -196,6 +214,8 @@ struct RootView: View {
                 Task { await appState.undoLastDelete() }
             }
             .buttonStyle(.borderedProminent)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             #if os(macOS)
             .controlSize(.small)
             #endif

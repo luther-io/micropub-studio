@@ -210,7 +210,7 @@ struct SignInView: View {
                         .foregroundStyle(StudioTheme.accent)
                         .padding(.top, 1)
                         .accessibilityHidden(true)
-                    Text("On the consent screen, select **Read-write** so MPCMS Studio can publish posts, upload media, and manage drafts.")
+                    Text("On the consent screen, select **Read-write** so Micropub Studio can publish posts, upload media, and manage drafts.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -218,30 +218,15 @@ struct SignInView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .studioCard(cornerRadius: 12)
 
-                HStack(spacing: 10) {
-                    Button {
-                        isPresentingAdvancedSetup = true
-                    } label: {
-                        Label("Advanced Setup…", systemImage: "slider.horizontal.3")
-                            .font(.callout)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        advancedSetupButton
+                        Spacer()
+                        localhostBadgeButton
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-
-                    Spacer()
-
-                    if appState.allowLocalhostTesting {
-                        Button {
-                            isPresentingAdvancedSetup = true
-                        } label: {
-                            Label("Localhost dev testing enabled", systemImage: "wrench.and.screwdriver")
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(StudioTheme.accent.opacity(0.15), in: Capsule())
-                                .foregroundStyle(StudioTheme.accent)
-                        }
-                        .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 8) {
+                        advancedSetupButton
+                        localhostBadgeButton
                     }
                 }
             }
@@ -258,6 +243,38 @@ struct SignInView: View {
             if reauthorizingAccountID == nil {
                 isAddressFocused = true
             }
+        }
+    }
+
+    private var advancedSetupButton: some View {
+        Button {
+            isPresentingAdvancedSetup = true
+        } label: {
+            Label("Advanced Setup…", systemImage: "slider.horizontal.3")
+                .font(.callout)
+                .lineLimit(1)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private var localhostBadgeButton: some View {
+        if appState.allowLocalhostTesting {
+            Button {
+                isPresentingAdvancedSetup = true
+            } label: {
+                Label("Localhost dev testing enabled", systemImage: "wrench.and.screwdriver")
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(StudioTheme.accent.opacity(0.15), in: Capsule())
+                    .foregroundStyle(StudioTheme.accent)
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 

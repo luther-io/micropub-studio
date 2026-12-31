@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "AA0000080000000000000001"
-               BuildableName = "MPCMSStudio.app"
-               BlueprintName = "MPCMSStudio"
-               ReferencedContainer = "container:MPCMSStudio.xcodeproj">
+               BuildableName = "MicropubStudio.app"
+               BlueprintName = "MicropubStudio"
+               ReferencedContainer = "container:MicropubStudio.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -45,9 +45,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA0000080000000000000001"
-            BuildableName = "MPCMSStudio.app"
-            BlueprintName = "MPCMSStudio"
-            ReferencedContainer = "container:MPCMSStudio.xcodeproj">
+            BuildableName = "MicropubStudio.app"
+            BlueprintName = "MicropubStudio"
+            ReferencedContainer = "container:MicropubStudio.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -62,9 +62,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA0000080000000000000001"
-            BuildableName = "MPCMSStudio.app"
-            BlueprintName = "MPCMSStudio"
-            ReferencedContainer = "container:MPCMSStudio.xcodeproj">
+            BuildableName = "MicropubStudio.app"
+            BlueprintName = "MicropubStudio"
+            ReferencedContainer = "container:MicropubStudio.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

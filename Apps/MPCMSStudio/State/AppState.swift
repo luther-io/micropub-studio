@@ -10,6 +10,7 @@ import AppKit
 
 enum SidebarSection: String, CaseIterable, Hashable, Identifiable {
     case posts
+    case readLater
     case drafts
     case media
 
@@ -18,6 +19,7 @@ enum SidebarSection: String, CaseIterable, Hashable, Identifiable {
     var title: String {
         switch self {
         case .posts: "Posts"
+        case .readLater: "Read Later"
         case .drafts: "Drafts & Queue"
         case .media: "Media Library"
         }
@@ -26,6 +28,7 @@ enum SidebarSection: String, CaseIterable, Hashable, Identifiable {
     var systemImage: String {
         switch self {
         case .posts: "doc.text"
+        case .readLater: "bookmark.circle"
         case .drafts: "tray.and.arrow.up"
         case .media: "photo.on.rectangle.angled"
         }
@@ -85,6 +88,7 @@ final class AppState {
     // Navigation
     var selectedSection: SidebarSection = .posts
     var selectedPost: MicropubPost?
+    var selectedReadLaterBookmark: MicropubPost?
     var selectedDraftID: UUID?
     var selectedMediaAsset: MediaAsset?
     var activeComposerSheet: ComposerRoute?
@@ -101,6 +105,14 @@ final class AppState {
     var typeFilter: PostType?
     var searchText: String = ""
     var categories: [String] = []
+
+    // Read Later state
+    var readLaterBookmarks: [MicropubPost] = []
+    var isLoadingReadLater: Bool = false
+    var hasLoadedReadLater: Bool = false
+    var readLaterError: String?
+    var readLaterShareNotes: [URL: String] = [:]
+    var readLaterReplyDrafts: [URL: String] = [:]
 
     // Media state
     var mediaAssets: [MediaAsset] = []
@@ -120,6 +132,7 @@ final class AppState {
     private var undoDismissTask: Task<Void, Never>?
     private var infoToastDismissTask: Task<Void, Never>?
     private var postsTask: Task<Void, Never>?
+    private var readLaterTask: Task<Void, Never>?
     private var mediaTask: Task<Void, Never>?
     private var categoriesTask: Task<Void, Never>?
 
@@ -127,6 +140,7 @@ final class AppState {
     let storage: AppGroupStorage
     let tokenStore: KeychainTokenStore
     let micropubClient: MicropubClient
+    let readLaterClient: ReadLaterClient
     let mediaClient: MediaClient
     let indieAuthClient: IndieAuthClient
     let authCoordinator: IndieAuthSessionCoordinator
@@ -187,6 +201,7 @@ final class AppState {
         self.storage = storage
         self.tokenStore = tokenStore
         self.micropubClient = MicropubClient()
+        self.readLaterClient = ReadLaterClient(micropubClient: self.micropubClient)
         self.mediaClient = MediaClient()
         self.indieAuthClient = IndieAuthClient()
         self.authCoordinator = IndieAuthSessionCoordinator(
@@ -299,16 +314,23 @@ final class AppState {
 
     func selectAccount(_ account: Account) {
         postsTask?.cancel()
+        readLaterTask?.cancel()
         mediaTask?.cancel()
         categoriesTask?.cancel()
 
         selectedAccountID = account.id
         selectedPost = nil
+        selectedReadLaterBookmark = nil
         selectedDraftID = nil
         selectedMediaAsset = nil
         posts = []
         postsPaging = nil
         hasLoadedPosts = false
+        readLaterBookmarks = []
+        hasLoadedReadLater = false
+        readLaterError = nil
+        readLaterShareNotes = [:]
+        readLaterReplyDrafts = [:]
         mediaAssets = []
         mediaPaging = nil
         hasLoadedMedia = false
@@ -388,11 +410,28 @@ final class AppState {
             }
             updated.supportedPostTypes = config.resolvedPostTypes
             updated.syndicateTargets = config.syndicateTo
+            updated.supportedVisibilities = config.visibility
             addOrUpdateAccount(updated)
             showInfoToast("Configuration refreshed for \(updated.siteName)")
         } catch {
             presentError(error)
         }
+    }
+
+    /// Quietly refreshes `q=config` when an already-signed-in account hasn't recorded server
+    /// visibility capabilities yet, so Read Later activates automatically after server upgrades.
+    func refreshConfigSilentlyIfNeeded() async {
+        guard let account = selectedAccount, account.supportedVisibilities.isEmpty else { return }
+        let targetID = account.id
+        guard let token = try? tokenStore.loadToken(forAccountID: targetID) else { return }
+        guard let config = try? await micropubClient.fetchConfig(account: account, token: token) else { return }
+        guard let idx = accounts.firstIndex(where: { $0.id == targetID }) else { return }
+        var updated = accounts[idx]
+        updated.supportedPostTypes = config.resolvedPostTypes
+        updated.syndicateTargets = config.syndicateTo
+        updated.supportedVisibilities = config.visibility
+        accounts[idx] = updated
+        persistSettings()
     }
 
     func signOut(account: Account, modelContext: ModelContext? = nil) async {
@@ -420,17 +459,24 @@ final class AppState {
         accounts.removeAll { $0.id == account.id }
         if selectedAccountID == account.id {
             postsTask?.cancel()
+            readLaterTask?.cancel()
             mediaTask?.cancel()
             categoriesTask?.cancel()
             selectedAccountID = accounts.first?.id
             posts = []
             postsPaging = nil
             hasLoadedPosts = false
+            readLaterBookmarks = []
+            hasLoadedReadLater = false
+            readLaterError = nil
+            readLaterShareNotes = [:]
+            readLaterReplyDrafts = [:]
             mediaAssets = []
             mediaPaging = nil
             hasLoadedMedia = false
             categories = []
             selectedPost = nil
+            selectedReadLaterBookmark = nil
             selectedDraftID = nil
             selectedMediaAsset = nil
         }
@@ -561,6 +607,7 @@ final class AppState {
             contentFormat: post.contentFormat,
             slug: post.slug,
             status: post.status,
+            visibility: post.visibility,
             publishedAt: post.published,
             photos: post.photos,
             videos: post.videos,
@@ -581,6 +628,7 @@ final class AppState {
             published: post.published,
             updated: Date(),
             status: post.status,
+            visibility: post.visibility,
             slug: post.slug,
             title: post.title,
             summary: post.summary,
@@ -616,6 +664,7 @@ final class AppState {
             contentFormat: post.contentFormat,
             slug: post.slug,
             status: post.status,
+            visibility: post.visibility,
             publishedAt: post.published,
             photos: updatedPhotos,
             videos: post.videos,
@@ -636,6 +685,7 @@ final class AppState {
             published: post.published,
             updated: Date(),
             status: post.status,
+            visibility: post.visibility,
             slug: post.slug,
             title: post.title,
             summary: post.summary,
@@ -695,6 +745,9 @@ final class AppState {
             guard let token = try tokenStore.loadToken(forAccountID: account.id) else { return }
             _ = try await micropubClient.undeletePost(account: account, token: token, url: banner.postURL)
             await refreshPosts()
+            if account.supportsPrivateVisibility {
+                await refreshReadLater()
+            }
             showInfoToast("Restored “\(banner.title)”")
         } catch {
             presentError(error)
@@ -725,6 +778,217 @@ final class AppState {
                 self?.undoBanner = nil
             }
         }
+    }
+
+    // MARK: - Read Later
+
+    func refreshReadLater(showToastOnSuccess: Bool = false) async {
+        await refreshConfigSilentlyIfNeeded()
+        guard let account = selectedAccount else { return }
+        let targetAccountID = account.id
+        readLaterTask?.cancel()
+
+        guard account.supportsPrivateVisibility, account.canReadPrivatePosts else {
+            readLaterBookmarks = []
+            selectedReadLaterBookmark = nil
+            readLaterError = nil
+            hasLoadedReadLater = true
+            isLoadingReadLater = false
+            return
+        }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isLoadingReadLater = true
+            self.readLaterError = nil
+            defer {
+                if self.selectedAccountID == targetAccountID {
+                    self.isLoadingReadLater = false
+                    if !Task.isCancelled {
+                        self.hasLoadedReadLater = true
+                    }
+                }
+            }
+            do {
+                guard let token = try self.tokenStore.loadToken(forAccountID: targetAccountID) else {
+                    self.readLaterError = "Missing access token. Please sign in again."
+                    self.errorRequiresReauth = true
+                    return
+                }
+                let fetched = try await self.readLaterClient.listAllBookmarks(
+                    account: account,
+                    token: token
+                )
+                guard !Task.isCancelled, self.selectedAccountID == targetAccountID else { return }
+                self.readLaterBookmarks = fetched
+                if let current = self.selectedReadLaterBookmark {
+                    self.selectedReadLaterBookmark = fetched.first(where: { $0.url == current.url })
+                }
+                if showToastOnSuccess {
+                    self.showInfoToast("Read Later refreshed", systemImage: "arrow.clockwise")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.selectedAccountID == targetAccountID else { return }
+                self.readLaterError = error.localizedDescription
+            }
+        }
+        readLaterTask = task
+        await task.value
+    }
+
+    @discardableResult
+    func updateReadLaterBookmarkTitle(_ bookmark: MicropubPost, newTitle: String?) async throws -> MicropubPost {
+        guard let account = selectedAccount else {
+            throw DraftSyncError.accountNotFound
+        }
+        guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
+            errorRequiresReauth = true
+            throw DraftSyncError.missingAccessToken
+        }
+        let trimmed = newTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTitle = (trimmed?.isEmpty == false) ? trimmed : nil
+
+        _ = try await readLaterClient.updateBookmarkTitle(
+            account: account,
+            token: token,
+            bookmark: bookmark,
+            title: normalizedTitle
+        )
+        let updatedBookmark = MicropubPost(
+            uid: bookmark.uid,
+            url: bookmark.url,
+            published: bookmark.published,
+            updated: Date(),
+            status: bookmark.status,
+            visibility: bookmark.visibility,
+            slug: bookmark.slug,
+            title: normalizedTitle,
+            summary: bookmark.summary,
+            content: bookmark.content,
+            contentFormat: bookmark.contentFormat,
+            photos: bookmark.photos,
+            videos: bookmark.videos,
+            bookmarkOf: bookmark.bookmarkOf,
+            inReplyTo: bookmark.inReplyTo,
+            tags: bookmark.tags,
+            syndication: bookmark.syndication
+        )
+        if let idx = readLaterBookmarks.firstIndex(where: { $0.url == bookmark.url || $0.id == bookmark.id }) {
+            readLaterBookmarks[idx] = updatedBookmark
+        }
+        if selectedReadLaterBookmark?.url == bookmark.url || selectedReadLaterBookmark?.id == bookmark.id {
+            selectedReadLaterBookmark = updatedBookmark
+        }
+        showInfoToast(normalizedTitle == nil ? "Bookmark title cleared" : "Bookmark title saved")
+        return updatedBookmark
+    }
+
+    @discardableResult
+    func saveToReadLater(rawURL: String, title: String?) async throws -> URL {
+        guard let account = selectedAccount else {
+            throw DraftSyncError.accountNotFound
+        }
+        guard account.supportsPrivateVisibility else {
+            throw ReadLaterError.privateVisibilityUnsupported
+        }
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: trimmed), SecureRedirectPolicy.isHTTPOrHTTPS(parsed) else {
+            throw ReadLaterError.invalidURL
+        }
+        guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
+            errorRequiresReauth = true
+            throw DraftSyncError.missingAccessToken
+        }
+        let createdURL = try await readLaterClient.saveBookmark(
+            account: account,
+            token: token,
+            url: parsed,
+            title: title
+        )
+        await refreshReadLater()
+        showInfoToast("Saved to Read Later", systemImage: "bookmark.fill")
+        return createdURL
+    }
+
+    func shareReadLaterBookmark(_ bookmark: MicropubPost, note: String, title: String? = nil) async throws {
+        guard let account = selectedAccount else {
+            throw DraftSyncError.accountNotFound
+        }
+        guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
+            errorRequiresReauth = true
+            throw DraftSyncError.missingAccessToken
+        }
+        _ = try await readLaterClient.shareBookmark(
+            account: account,
+            token: token,
+            bookmark: bookmark,
+            note: note,
+            title: title,
+            publishedAt: Date()
+        )
+        readLaterBookmarks.removeAll { $0.url == bookmark.url }
+        if selectedReadLaterBookmark?.url == bookmark.url {
+            selectedReadLaterBookmark = nil
+        }
+        readLaterShareNotes.removeValue(forKey: bookmark.url)
+        readLaterReplyDrafts.removeValue(forKey: bookmark.url)
+        await refreshPosts()
+        showInfoToast("Shared bookmark publicly", systemImage: "paperplane.fill")
+    }
+
+    func replyToReadLaterBookmark(_ bookmark: MicropubPost, replyText: String) async throws {
+        guard let account = selectedAccount else {
+            throw DraftSyncError.accountNotFound
+        }
+        guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
+            errorRequiresReauth = true
+            throw DraftSyncError.missingAccessToken
+        }
+        do {
+            _ = try await readLaterClient.replyToBookmark(
+                account: account,
+                token: token,
+                bookmark: bookmark,
+                replyText: replyText
+            )
+            readLaterBookmarks.removeAll { $0.url == bookmark.url }
+            if selectedReadLaterBookmark?.url == bookmark.url {
+                selectedReadLaterBookmark = nil
+            }
+            readLaterShareNotes.removeValue(forKey: bookmark.url)
+            readLaterReplyDrafts.removeValue(forKey: bookmark.url)
+            await refreshPosts()
+            showInfoToast("Reply published", systemImage: "arrowshape.turn.up.left.fill")
+        } catch let error as ReadLaterError {
+            if case .replyPublishedButBookmarkDeleteFailed = error {
+                await refreshPosts()
+            }
+            throw error
+        }
+    }
+
+    func deleteReadLaterBookmark(_ bookmark: MicropubPost) async throws {
+        guard let account = selectedAccount else {
+            throw DraftSyncError.accountNotFound
+        }
+        guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
+            errorRequiresReauth = true
+            throw DraftSyncError.missingAccessToken
+        }
+        try await readLaterClient.deleteBookmark(
+            account: account,
+            token: token,
+            bookmark: bookmark
+        )
+        readLaterBookmarks.removeAll { $0.url == bookmark.url }
+        if selectedReadLaterBookmark?.url == bookmark.url {
+            selectedReadLaterBookmark = nil
+        }
+        readLaterShareNotes.removeValue(forKey: bookmark.url)
+        readLaterReplyDrafts.removeValue(forKey: bookmark.url)
+        showUndoBanner(accountID: account.id, postURL: bookmark.url, title: bookmark.displayTitle)
     }
 
     // MARK: - Media Library

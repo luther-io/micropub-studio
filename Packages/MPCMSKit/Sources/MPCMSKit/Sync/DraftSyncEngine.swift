@@ -97,6 +97,19 @@ public final class DraftSyncEngine {
             try? modelContext.save()
             throw DraftSyncError.accountNotFound
         }
+        if snapshot.targetVisibility == .private && !account.supportsPrivateVisibility {
+            draft.syncState = .failed
+            draft.lastError = ReadLaterError.privateVisibilityUnsupported.localizedDescription
+            try? modelContext.save()
+            throw ReadLaterError.privateVisibilityUnsupported
+        }
+        if let vis = snapshot.targetVisibility, vis != .public, !account.supportedVisibilities.contains(vis) {
+            let error = MicropubError.badRequest("This site does not advertise '\(vis.rawValue)' visibility in q=config.")
+            draft.syncState = .failed
+            draft.lastError = error.localizedDescription
+            try? modelContext.save()
+            throw error
+        }
         guard let token = try tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
             draft.syncState = .failed
             draft.lastError = DraftSyncError.missingAccessToken.localizedDescription

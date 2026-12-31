@@ -52,6 +52,7 @@ struct MediaDetailView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle(asset.name)
+        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -63,11 +64,11 @@ struct MediaDetailView: View {
             appState.copyToClipboard(asset.url.absoluteString, label: "Copied media URL")
         } label: {
             Label("Copy URL", systemImage: "link")
-                #if os(iOS)
-                .frame(minHeight: 32)
-                #endif
+                .lineLimit(1)
         }
         .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .fixedSize(horizontal: true, vertical: false)
 
         if let accountID = appState.selectedAccount?.id, appState.selectedAccount?.canCreate == true {
             Button {
@@ -81,11 +82,11 @@ struct MediaDetailView: View {
                 )
             } label: {
                 Label("New Post with Media", systemImage: "square.and.pencil")
-                    #if os(iOS)
-                    .frame(minHeight: 32)
-                    #endif
+                    .lineLimit(1)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle(radius: 10))
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -176,18 +177,21 @@ struct MediaDetailView: View {
             .font(StudioTheme.friendlyHeadline)
 
             if associatedPosts.isEmpty {
-                HStack(spacing: 10) {
-                    Text("Not referenced in loaded posts.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if appState.postsPaging?.hasMore == true {
-                        Button("Load More Posts") {
-                            Task { await appState.loadMorePosts() }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(appState.isLoadingPosts)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Text("Not referenced in loaded posts.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer()
+                        loadMorePostsButton
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Not referenced in loaded posts.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        loadMorePostsButton
                     }
                 }
             } else {
@@ -231,6 +235,21 @@ struct MediaDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .studioCard(cornerRadius: 14)
+    }
+
+    @ViewBuilder
+    private var loadMorePostsButton: some View {
+        if appState.postsPaging?.hasMore == true {
+            Button("Load More Posts") {
+                Task { await appState.loadMorePosts() }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.roundedRectangle(radius: 10))
+            .controlSize(.small)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(appState.isLoadingPosts)
+        }
     }
 
     private var detailsCard: some View {

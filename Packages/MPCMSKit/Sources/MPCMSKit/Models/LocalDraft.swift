@@ -65,6 +65,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public var inReplyTo: String
     public var tags: [String]
     public var targetStatus: PostStatus
+    public var targetVisibility: PostVisibility?
     public var publishedAt: Date?
     public var attachments: [DraftAttachment]
     public var syncState: DraftSyncState
@@ -87,6 +88,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
         inReplyTo: String = "",
         tags: [String] = [],
         targetStatus: PostStatus = .published,
+        targetVisibility: PostVisibility? = nil,
         publishedAt: Date? = nil,
         attachments: [DraftAttachment] = [],
         syncState: DraftSyncState = .localDraft,
@@ -108,6 +110,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
         self.inReplyTo = inReplyTo
         self.tags = tags
         self.targetStatus = targetStatus
+        self.targetVisibility = targetVisibility
         self.publishedAt = publishedAt
         self.attachments = attachments
         self.syncState = syncState
@@ -157,6 +160,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
             contentFormat: contentFormat,
             slug: remoteURL == nil ? slug : nil,
             status: targetStatus,
+            visibility: targetVisibility,
             publishedAt: publishedAt,
             photos: photoRefs,
             videos: videoRefs,
@@ -182,6 +186,7 @@ public final class LocalDraft {
     public var inReplyTo: String
     public var tagsData: Data
     public var targetStatusRaw: String
+    public var targetVisibilityRaw: String?
     public var publishedAt: Date?
     public var attachmentsData: Data
     public var syncStateRaw: String
@@ -204,6 +209,7 @@ public final class LocalDraft {
         self.inReplyTo = snapshot.inReplyTo
         self.tagsData = (try? JSONEncoder().encode(snapshot.tags)) ?? Data()
         self.targetStatusRaw = snapshot.targetStatus.rawValue
+        self.targetVisibilityRaw = snapshot.targetVisibility?.rawValue
         self.publishedAt = snapshot.publishedAt
         self.attachmentsData = (try? JSONEncoder().encode(snapshot.attachments)) ?? Data()
         self.syncStateRaw = snapshot.syncState.rawValue
@@ -226,6 +232,11 @@ public final class LocalDraft {
     public var targetStatus: PostStatus {
         get { PostStatus(rawValue: targetStatusRaw) ?? .published }
         set { targetStatusRaw = newValue.rawValue }
+    }
+
+    public var targetVisibility: PostVisibility? {
+        get { targetVisibilityRaw.flatMap(PostVisibility.init(rawValue:)) }
+        set { targetVisibilityRaw = newValue?.rawValue }
     }
 
     public var syncState: DraftSyncState {
@@ -263,6 +274,7 @@ public final class LocalDraft {
             inReplyTo: inReplyTo,
             tags: tags,
             targetStatus: targetStatus,
+            targetVisibility: targetVisibility,
             publishedAt: publishedAt,
             attachments: attachments,
             syncState: syncState,
@@ -286,6 +298,7 @@ public final class LocalDraft {
         self.inReplyTo = snapshot.inReplyTo
         self.tags = snapshot.tags
         self.targetStatusRaw = snapshot.targetStatus.rawValue
+        self.targetVisibilityRaw = snapshot.targetVisibility?.rawValue
         self.publishedAt = snapshot.publishedAt
         self.attachments = snapshot.attachments
         self.syncStateRaw = snapshot.syncState.rawValue
