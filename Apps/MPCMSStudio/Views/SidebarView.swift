@@ -41,7 +41,7 @@ struct SidebarView: View {
                             Label("Connect Another Site…", systemImage: "plus")
                         }
                     } label: {
-                        let host = current.siteURL.host ?? current.siteURL.absoluteString
+                        let host = current.siteURL?.host ?? current.signInURL.host ?? current.siteName
                         let showsStatus = host.caseInsensitiveCompare(current.siteName) == .orderedSame
                         let subtitle = showsStatus
                             ? (current.isReadOnly ? "Read-only" : "Connected")

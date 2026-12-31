@@ -241,7 +241,8 @@ public struct MicropubClient: Sendable {
     }
 
     private func performAuthorizedGET(url: URL, token: String) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url)
+        // Different grants share the same endpoint, even when their Site lists differ.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

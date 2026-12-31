@@ -88,7 +88,7 @@ struct SignInView: View {
                     TextField(
                         "Sign-in Address",
                         text: $siteAddress,
-                        prompt: Text(verbatim: "https://cms.example.com/sites/your-site/")
+                        prompt: Text(verbatim: "https://cms.example.com/")
                     )
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
@@ -103,7 +103,7 @@ struct SignInView: View {
                     #endif
                     .onSubmit { startIndieAuthSignIn() }
 
-                    Text(verbatim: "Works with Micropub CMS (copy your site's Sign-in Address from Edit site details) and any site that supports IndieAuth.")
+                    Text(verbatim: "Enter your Micropub CMS address, a Site’s sign-in address, or another site that supports IndieAuth.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

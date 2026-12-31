@@ -341,41 +341,26 @@ final class AppState {
         persistSettings()
     }
 
-    func addOrUpdateAccount(_ account: Account) {
-        if let idx = accounts.firstIndex(where: { $0.id == account.id || $0.meURL == account.meURL }) {
-            let previousID = accounts[idx].id
-            if previousID != account.id {
-                try? tokenStore.deleteToken(forAccountID: previousID)
-            }
-            accounts[idx] = account
-        } else {
-            accounts.append(account)
-        }
-        selectedAccountID = account.id
-        if !account.canReadDrafts {
-            statusFilter = .published
-        }
-        persistSettings()
-    }
-
     func signIn(rawMeURL: String, reauthorizing accountID: UUID? = nil) async throws -> Account {
-        let expectedMe = accountID.flatMap { id in accounts.first(where: { $0.id == id })?.meURL }
-        let account = try await authCoordinator.signIn(
-            rawMeURL: rawMeURL,
-            config: indieAuthConfig,
-            allowLocalhost: allowLocalhostTesting,
-            existingAccountID: accountID,
-            expectedMeURL: expectedMe
-        )
-        addOrUpdateAccount(account)
-        await refreshPosts()
-        await refreshCategories()
-        return account
+        if let accountID {
+            guard let existing = accounts.first(where: { $0.id == accountID }) else {
+                throw IndieAuthError.cancelled
+            }
+            return try await connect(.reauthorize(existing))
+        }
+        return try await connect(.address(rawMeURL))
     }
 
     func signInWithMicroBlog() async throws -> Account {
-        let account = try await authCoordinator.signInWithMicroBlog(config: indieAuthConfig)
-        addOrUpdateAccount(account)
+        try await connect(.microBlog)
+    }
+
+    private func connect(_ request: IndieAuthSignIn.Request) async throws -> Account {
+        let account = try await authCoordinator.signIn(
+            request, config: indieAuthConfig, allowLocalhost: allowLocalhostTesting
+        )
+        accounts.storeConnection(account)
+        selectAccount(account)
         await refreshPosts()
         await refreshCategories()
         return account
@@ -388,30 +373,13 @@ final class AppState {
                 errorRequiresReauth = true
                 return
             }
-            let allowHTTP = account.micropubEndpoint.scheme?.lowercased() == "http"
-                && IndieAuthDiscovery.isLoopbackHost(account.micropubEndpoint.host)
             let config = try await micropubClient.fetchConfig(account: account, token: token)
+            guard let index = accounts.firstIndex(where: { $0.id == account.id }),
+                  try tokenStore.loadToken(forAccountID: account.id) == token else { return }
             var updated = account
-            if let mediaEP = config.mediaEndpoint,
-               (try? IndieAuthDiscovery.validateEndpointURL(mediaEP, allowingHTTP: allowHTTP)) != nil
-            {
-                updated.mediaEndpoint = mediaEP
-            }
-            if !config.destinations.isEmpty {
-                updated.destinations = config.destinations
-                if let first = config.destinations.first {
-                    updated.siteName = first.name
-                    if let url = URL(string: first.uid),
-                       (try? IndieAuthDiscovery.validateEndpointURL(url, allowingHTTP: allowHTTP)) != nil
-                    {
-                        updated.siteURL = url
-                    }
-                }
-            }
-            updated.supportedPostTypes = config.resolvedPostTypes
-            updated.syndicateTargets = config.syndicateTo
-            updated.supportedVisibilities = config.visibility
-            addOrUpdateAccount(updated)
+            updated.applyConfig(config)
+            accounts[index] = updated
+            persistSettings()
             showInfoToast("Configuration refreshed for \(updated.siteName)")
         } catch {
             presentError(error)
@@ -425,7 +393,8 @@ final class AppState {
         let targetID = account.id
         guard let token = try? tokenStore.loadToken(forAccountID: targetID) else { return }
         guard let config = try? await micropubClient.fetchConfig(account: account, token: token) else { return }
-        guard let idx = accounts.firstIndex(where: { $0.id == targetID }) else { return }
+        guard let idx = accounts.firstIndex(where: { $0.id == targetID }),
+              (try? tokenStore.loadToken(forAccountID: targetID)) == token else { return }
         var updated = accounts[idx]
         updated.supportedPostTypes = config.resolvedPostTypes
         updated.syndicateTargets = config.syndicateTo

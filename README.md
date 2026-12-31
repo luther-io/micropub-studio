@@ -42,7 +42,7 @@ Native SwiftUI multiplatform (**iOS 27 + macOS 27**, Swift 6.4, zero third-party
 1. Start [Micropub CMS](https://github.com/luther-io/micropub-cms) locally (`http://localhost:8787`) and create a Site.
 2. Open `MicropubStudio.xcodeproj` in **Xcode 27.3+**, select the `MicropubStudio` scheme, and run on **My Mac** or an **iOS 27 Simulator**.
 3. Open **Advanced Setup…** on the Sign-In screen (or **Settings → Advanced Setup**) and enable **Allow Localhost & HTTP Dev Servers**.
-4. Enter your site's Sign-in Address (e.g. `http://localhost:8787/sites/garden/`), tap **Continue with IndieAuth**, and approve **Read & write** scopes.
+4. Enter the CMS address (`http://localhost:8787/`) or a Site’s sign-in address (`http://localhost:8787/sites/garden/`), tap **Continue with IndieAuth**, and approve **Read & write** scopes.
 
 ## Running Tests & CLI Builds
 

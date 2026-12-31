@@ -48,7 +48,7 @@ public struct IndieAuthDiscovery: Sendable {
         guard
             let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
             let scheme = components.scheme?.lowercased(),
-            scheme == "https" || (allowingHTTP && scheme == "http"),
+            scheme == "https" || (allowingHTTP && scheme == "http" && isLoopbackHost(components.host)),
             let host = components.host,
             !host.isEmpty,
             components.user == nil,
