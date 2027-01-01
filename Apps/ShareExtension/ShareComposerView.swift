@@ -4,15 +4,6 @@ import SwiftData
 import SwiftUI
 
 struct ShareComposerView: View {
-    enum DeliveryMode: String, CaseIterable, Identifiable {
-        case readLater = "Read Later (Private)"
-        case publishNow = "Publish Now"
-        case serverDraft = "Server Draft"
-        case offlineQueue = "Queue Offline"
-
-        var id: String { rawValue }
-    }
-
     let initialPayload: SharedPayload
     let storage: AppGroupStorage
     let onFinish: () -> Void
@@ -20,9 +11,8 @@ struct ShareComposerView: View {
 
     @State private var accounts: [Account] = []
     @State private var selectedSiteID: SiteID?
-    @State private var includeGPSLocation: Bool = true
     @State private var postType: PostType = .note
-    @State private var deliveryMode: DeliveryMode = .publishNow
+    @State private var deliveryMode: ShareAction = .publishNow
     @State private var title: String = ""
     @State private var targetURL: String = ""
     @State private var commentary: String = ""
@@ -30,6 +20,7 @@ struct ShareComposerView: View {
     @State private var attachments: [DraftAttachment] = []
     @State private var warnings: [String] = []
     @State private var isSubmitting = false
+    @State private var savedForRecovery = false
     @State private var uploadProgress: Double?
     @State private var errorMessage: String?
     @State private var titleLookup = PageTitleLookupController()
@@ -51,7 +42,7 @@ struct ShareComposerView: View {
         accounts.account(for: selectedSiteID)
     }
 
-    private var availableDeliveryModes: [DeliveryMode] {
+    private var availableDeliveryModes: [ShareAction] {
         if postType == .bookmark {
             return [.readLater, .publishNow, .serverDraft, .offlineQueue]
         }
@@ -71,7 +62,8 @@ struct ShareComposerView: View {
         switch deliveryMode {
         case .readLater: "Save"
         case .offlineQueue: "Queue"
-        case .publishNow, .serverDraft: "Post"
+        case .publishNow: "Post"
+        case .serverDraft: "Save Draft"
         }
     }
 
@@ -84,50 +76,64 @@ struct ShareComposerView: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            content
+            Divider()
+            HStack {
+                cancelButton
+                Spacer()
+                confirmButton
+            }
+            .padding()
+        }
+        .onAppear { bootstrap() }
+        #else
         NavigationStack {
-            Group {
-                if accounts.flatMap(\.sites).isEmpty {
-                    ContentUnavailableView(
-                        "No Connected Sites",
-                        systemImage: "person.crop.circle.badge.exclamationmark",
-                        description: Text("Connect to Server or manage Site access in Micropub Studio → Settings → Servers.")
-                    )
-                    .padding()
-                } else {
-                    composerForm.disabled(isSubmitting)
+            content
+                .navigationTitle("Share to Micropub Studio")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { cancelButton }
+                    ToolbarItem(placement: .confirmationAction) { confirmButton }
                 }
-            }
-            .navigationTitle("Share to Micropub Studio")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(isSubmitting)
-                }
+                .onAppear { bootstrap() }
+        }
+        #endif
+    }
 
-                if !accounts.isEmpty {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button {
-                            submit()
-                        } label: {
-                            if isSubmitting {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text(confirmButtonTitle)
-                                    .fontWeight(.semibold)
-                            }
-                        }
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!canSubmit)
-                    }
+    @ViewBuilder
+    private var content: some View {
+        if accounts.flatMap(\.sites).isEmpty {
+            ContentUnavailableView(
+                "No Connected Sites",
+                systemImage: "person.crop.circle.badge.exclamationmark",
+                description: Text("Connect to Server or manage Site access in Micropub Studio → Settings → Servers.")
+            )
+            .padding()
+        } else {
+            composerForm.disabled(isSubmitting)
+        }
+    }
+
+    private var cancelButton: some View {
+        Button(savedForRecovery ? "Close" : "Cancel", action: savedForRecovery ? onFinish : onCancel)
+            .keyboardShortcut(.cancelAction)
+            .disabled(isSubmitting)
+    }
+
+    @ViewBuilder
+    private var confirmButton: some View {
+        if !accounts.isEmpty {
+            Button(action: submit) {
+                if isSubmitting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(confirmButtonTitle).fontWeight(.semibold)
                 }
             }
-            .onAppear {
-                bootstrap()
-            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!canSubmit)
         }
     }
 
@@ -352,7 +358,6 @@ struct ShareComposerView: View {
         let settings = storage.loadSettings()
         accounts = settings.accounts
         selectedSiteID = settings.selectedSiteID
-        includeGPSLocation = settings.includeGPSLocation
         deliveryMode = settings.defaultPostStatus == .draft ? .serverDraft : .publishNow
 
         commentary = initialPayload.text
@@ -389,9 +394,9 @@ struct ShareComposerView: View {
 
     private func submit() {
         guard let selectedSiteID, !isSubmitting else { return }
-        let current = storage.loadSettings().accounts
-        guard let account = current.account(for: selectedSiteID), account == selectedAccount else {
-            accounts = current
+        let current = storage.loadSettings()
+        guard let account = current.accounts.account(for: selectedSiteID), account == selectedAccount else {
+            accounts = current.accounts
             self.selectedSiteID = nil
             errorMessage = "Site access or settings changed. Confirm the destination before sharing."
             return
@@ -399,99 +404,17 @@ struct ShareComposerView: View {
         titleLookup.cancel()
         errorMessage = nil
 
-        if postType == .bookmark || postType == .reply {
-            let trimmed = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let url = URL(string: trimmed), SecureRedirectPolicy.isHTTPOrHTTPS(url) else {
-                errorMessage = "Enter a valid http:// or https:// URL."
-                return
-            }
-        }
-
-        if deliveryMode == .readLater {
-            guard account.supportsPrivateVisibility else {
-                errorMessage = ReadLaterError.privateVisibilityUnsupported.localizedDescription
-                return
-            }
-            let trimmed = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let url = URL(string: trimmed), SecureRedirectPolicy.isHTTPOrHTTPS(url) else {
-                errorMessage = ReadLaterError.invalidURL.localizedDescription
-                return
-            }
-            isSubmitting = true
-            Task {
-                defer { isSubmitting = false }
-                do {
-                    guard let token = try tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
-                        errorMessage = DraftSyncError.missingAccessToken.localizedDescription
-                        return
-                    }
-                    let client = ReadLaterClient()
-                    _ = try await client.saveBookmark(
-                        account: account,
-                        token: token,
-                        url: url,
-                        title: title
-                    )
-                    storage.cleanupDraftMedia(draftID: initialPayload.draftID)
-                    onFinish()
-                } catch {
-                    if DraftSyncEngine.isTransientNetworkError(error) {
-                        // Queue offline explicitly as private so it never publishes publicly.
-                        let privateSnapshot = DraftSnapshot(
-                            id: initialPayload.draftID,
-                            accountID: account.id,
-                            destinationUID: selectedSiteID.uid,
-                            postType: .bookmark,
-                            title: title,
-                            bookmarkOf: url.absoluteString,
-                            targetStatus: .published,
-                            targetVisibility: .private,
-                            syncState: .queued
-                        )
-                        do {
-                            let container = try storage.makeModelContainer()
-                            let context = ModelContext(container)
-                            let targetID = privateSnapshot.id
-                            let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == targetID })
-                            if let existing = try context.fetch(descriptor).first {
-                                existing.apply(snapshot: privateSnapshot)
-                            } else {
-                                context.insert(LocalDraft(snapshot: privateSnapshot))
-                            }
-                            try context.save()
-                            storage.cleanupDraftMedia(draftID: initialPayload.draftID)
-                            onFinish()
-                        } catch let storageError {
-                            errorMessage = "You appear to be offline and this private bookmark could not be queued locally: \(storageError.localizedDescription)"
-                        }
-                    } else {
-                        errorMessage = error.localizedDescription
-                    }
-                }
-            }
+        let snapshot: DraftSnapshot
+        do {
+            snapshot = try deliveryMode.snapshot(
+                id: initialPayload.draftID, siteID: selectedSiteID, postType: postType,
+                title: title, targetURL: targetURL, commentary: commentary, tags: parsedTags(), attachments: attachments
+            )
+        } catch {
+            errorMessage = error.localizedDescription
             return
         }
-
-        let targetStatus: PostStatus = (deliveryMode == .serverDraft) ? .draft : .published
-        let queueOnly = (deliveryMode == .offlineQueue)
-
         isSubmitting = true
-
-        let snapshot = DraftSnapshot(
-            id: initialPayload.draftID,
-            accountID: account.id,
-            destinationUID: selectedSiteID.uid,
-            postType: postType,
-            title: title,
-            content: commentary,
-            bookmarkOf: postType == .bookmark ? targetURL : "",
-            inReplyTo: postType == .reply ? targetURL : "",
-            tags: parsedTags(),
-            targetStatus: targetStatus,
-            attachments: attachments,
-            syncState: .queued
-        )
-
         Task {
             defer {
                 isSubmitting = false
@@ -500,28 +423,22 @@ struct ShareComposerView: View {
             do {
                 let container = try storage.makeModelContainer()
                 let context = ModelContext(container)
-                let targetID = snapshot.id
-                let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == targetID })
-                if let existing = (try? context.fetch(descriptor))?.first {
-                    existing.apply(snapshot: snapshot)
-                } else {
-                    context.insert(LocalDraft(snapshot: snapshot))
-                }
-                try context.save()
-
-                if queueOnly {
+                try LocalDraft.save(snapshot, in: context)
+                savedForRecovery = true
+                if snapshot.syncState == .queued {
                     onFinish()
                     return
                 }
 
                 let engine = DraftSyncEngine(storage: storage, startMonitoringNetwork: false)
-                uploadProgress = attachments.isEmpty ? nil : 0
+                engine.currentAccounts = { [storage] in storage.loadSettings().accounts }
+                uploadProgress = snapshot.attachments.isEmpty ? nil : 0
                 _ = try await engine.syncDraft(
                     id: snapshot.id,
                     modelContext: context,
-                    accounts: current,
+                    accounts: current.accounts,
                     tokenStore: tokenStore,
-                    stripGPSMetadata: !includeGPSLocation,
+                    stripGPSMetadata: !current.includeGPSLocation,
                     onUploadProgress: { progress in
                         Task { @MainActor in
                             uploadProgress = progress
@@ -530,10 +447,11 @@ struct ShareComposerView: View {
                 )
                 onFinish()
             } catch {
-                if DraftSyncEngine.isTransientNetworkError(error) {
+                if savedForRecovery && DraftSyncEngine.isTransientNetworkError(error) {
+                    if snapshot.targetVisibility == .private { storage.cleanupDraftMedia(draftID: snapshot.id) }
                     onFinish()
                 } else {
-                    errorMessage = error.localizedDescription
+                    errorMessage = error.localizedDescription + (savedForRecovery ? " Check Drafts & Queue in Studio." : "")
                 }
             }
         }

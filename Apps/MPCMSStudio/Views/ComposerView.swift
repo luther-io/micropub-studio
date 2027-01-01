@@ -54,6 +54,7 @@ struct ComposerView: View {
     @State private var siteID = SiteID(accountID: UUID(), uid: nil)
     @State private var remoteURL: URL?
     @State private var originalPost: MicropubPost?
+    @State private var savedTargetStatus: PostStatus?
     @State private var existedInSwiftData = false
 
     @State private var postType: PostType = .note
@@ -165,9 +166,11 @@ struct ComposerView: View {
         )
     }
 
+    private var targetStatus: PostStatus { savedTargetStatus ?? appState.defaultPostStatus }
+
     private var primaryActionLabel: String {
         if isEditingExistingPost { return "Update" }
-        if appState.defaultPostStatus == .draft { return "Save Draft" }
+        if targetStatus == .draft { return "Save Draft" }
         if visibility == .private { return "Save Private" }
         return "Publish"
     }
@@ -256,16 +259,24 @@ struct ComposerView: View {
                 ToolbarItem(placement: .automatic) {
                     Menu {
                         Button {
-                            submit(targetStatus: .draft)
+                            submit(targetStatus: targetStatus == .draft ? .published : .draft)
                         } label: {
-                            Label("Save as Server Draft", systemImage: "doc.badge.clock")
+                            if targetStatus == .draft {
+                                Label(visibility == .private ? "Save Privately" : "Publish", systemImage: "paperplane")
+                            } else {
+                                Label("Save as Server Draft", systemImage: "doc.badge.clock")
+                            }
                         }
                         .disabled(account == nil)
                         Button {
                             if !tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 addTagFromInput()
                             }
-                            saveLocalDraft(syncState: .queued, playHaptic: true)
+                            if let validationError = validateBeforeSubmit() {
+                                composerError = validationError
+                                return
+                            }
+                            guard saveLocalDraft(syncState: .queued, playHaptic: true) else { return }
                             appState.showInfoToast("Added to offline queue", systemImage: "tray.and.arrow.up")
                             dismiss()
                         } label: {
@@ -343,7 +354,7 @@ struct ComposerView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        submit(targetStatus: appState.defaultPostStatus)
+                        submit(targetStatus: targetStatus)
                     } label: {
                         if isSubmitting {
                             HStack(spacing: 6) {
@@ -1241,7 +1252,7 @@ struct ComposerView: View {
             addTagFromInput()
         }
         if hasUnsavedChanges && hasMeaningfulContent {
-            saveLocalDraft(syncState: .localDraft, playHaptic: false)
+            guard saveLocalDraft(syncState: .localDraft, playHaptic: false) else { return }
             appState.showInfoToast("Saved to Drafts & Queue", systemImage: "doc.text")
         }
         dismiss()
@@ -1342,6 +1353,7 @@ struct ComposerView: View {
                 let snap = existing.toSnapshot()
                 self.draftID = snap.id
                 self.siteID = snap.siteID
+                self.savedTargetStatus = snap.targetStatus
                 self.remoteURL = snap.remoteURL.flatMap(URL.init(string:))
                 self.originalPost = snap.originalPost
                 self.existedInSwiftData = true
@@ -1507,15 +1519,8 @@ struct ComposerView: View {
     }
 
     private func upsertLocalDraft(snapshot: DraftSnapshot) -> Bool {
-        let id = snapshot.id
-        let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == id })
-        if let existing = (try? modelContext.fetch(descriptor))?.first {
-            existing.apply(snapshot: snapshot)
-        } else {
-            modelContext.insert(LocalDraft(snapshot: snapshot))
-        }
         do {
-            try modelContext.save()
+            try LocalDraft.save(snapshot, in: modelContext)
             existedInSwiftData = true
             return true
         } catch {
@@ -1524,16 +1529,19 @@ struct ComposerView: View {
         }
     }
 
-    private func saveLocalDraft(syncState: DraftSyncState, playHaptic: Bool = true) {
+    @discardableResult
+    private func saveLocalDraft(syncState: DraftSyncState, playHaptic: Bool = true) -> Bool {
         composerError = nil
-        let snapshot = makeSnapshot(targetStatus: appState.defaultPostStatus, syncState: syncState)
+        let snapshot = makeSnapshot(targetStatus: targetStatus, syncState: syncState)
         if upsertLocalDraft(snapshot: snapshot) {
             savedFingerprint = currentFingerprint
             lastSavedAt = Date()
             if playHaptic {
                 localSaveTrigger += 1
             }
+            return true
         }
+        return false
     }
 
     private func submit(targetStatus: PostStatus) {
@@ -1551,11 +1559,13 @@ struct ComposerView: View {
             return
         }
 
-        let snapshot = makeSnapshot(targetStatus: targetStatus, syncState: .queued)
+        let online = appState.syncEngine.isOnline
+        let snapshot = makeSnapshot(targetStatus: targetStatus, syncState: online ? .localDraft : .queued)
         guard upsertLocalDraft(snapshot: snapshot) else { return }
+        savedTargetStatus = targetStatus
         savedFingerprint = currentFingerprint
 
-        if !appState.syncEngine.isOnline {
+        if !online {
             appState.showInfoToast("Offline — queued to sync automatically", systemImage: "tray.and.arrow.up")
             dismiss()
             return
@@ -1606,7 +1616,8 @@ struct ComposerView: View {
                 isSubmitting = false
                 submissionPhase = .idle
                 if DraftSyncEngine.isTransientNetworkError(error) {
-                    composerNotice = "Offline — saved to your Sync Queue and will publish automatically when online."
+                    appState.showInfoToast("Saved to Drafts & Queue", systemImage: "tray.and.arrow.up")
+                    dismiss()
                 } else {
                     composerError = error.localizedDescription
                 }

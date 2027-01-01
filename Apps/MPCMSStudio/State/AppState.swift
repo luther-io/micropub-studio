@@ -241,18 +241,11 @@ final class AppState {
     }
 
     func configureAutoSync(modelContainer: ModelContainer) {
+        syncEngine.currentAccounts = { [weak self] in self?.accounts ?? [] }
         syncEngine.onBecameOnline = { [weak self] in
             guard let self, self.autoSyncEnabled else { return }
-            let context = ModelContext(modelContainer)
-            let results = await self.syncEngine.syncAllQueued(
-                modelContext: context,
-                accounts: self.accounts,
-                tokenStore: self.tokenStore,
-                stripGPSMetadata: !self.includeGPSLocation
-            )
-            if results.values.contains(where: { if case .success = $0 { return true } else { return false } }) {
-                await self.refreshPosts()
-            }
+            await self.refreshConnections()
+            await self.syncQueuedDraftsIfNeeded(modelContext: modelContainer.mainContext)
         }
     }
 

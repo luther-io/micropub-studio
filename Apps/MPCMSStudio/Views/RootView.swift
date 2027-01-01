@@ -105,6 +105,11 @@ struct RootView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            do {
+                try appState.syncEngine.recoverInterruptedDrafts(in: modelContext)
+            } catch {
+                appState.presentError(error)
+            }
             await appState.refreshConnections()
             guard !Task.isCancelled else { return }
             await appState.syncQueuedDraftsIfNeeded(modelContext: modelContext)

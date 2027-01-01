@@ -33,6 +33,8 @@ public final class DraftSyncEngine {
     public private(set) var syncingDraftIDs: Set<UUID> = []
 
     public var onBecameOnline: (@MainActor () async -> Void)?
+    /// Re-read the grant after suspension; the selected Site can change independently.
+    public var currentAccounts: (@MainActor () -> [Account])?
 
     private let micropubClient: MicropubClient
     private let mediaClient: MediaClient
@@ -77,6 +79,19 @@ public final class DraftSyncEngine {
         pathMonitor = nil
     }
 
+    public func recoverInterruptedDrafts(in context: ModelContext) throws {
+        let state = DraftSyncState.syncing.rawValue
+        let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.syncStateRaw == state })
+        for draft in try context.fetch(descriptor) where !syncingDraftIDs.contains(draft.id) {
+            guard let lock = try? storage.lockDraft(draft.id) else { continue }
+            defer { try? lock.close() }
+            // A terminated request may already have reached the server. Require an explicit send.
+            draft.syncState = .localDraft
+            draft.lastError = "Sync was interrupted. Check the original Site before sending again."
+            try context.save()
+        }
+    }
+
     @discardableResult
     public func syncDraft(
         id draftID: UUID,
@@ -92,42 +107,34 @@ public final class DraftSyncEngine {
         guard let draft = fetchDraft(id: draftID, in: modelContext) else {
             throw DraftSyncError.draftNotFound
         }
+        guard draft.syncState != .syncing else {
+            throw MicropubError.conflict("This draft is already syncing.")
+        }
+        let lock = try storage.lockDraft(draftID)
+        defer { try? lock.close() }
         var snapshot = draft.toSnapshot()
 
-        guard let account = accounts.account(for: snapshot.siteID) else {
-            let error: DraftSyncError = accounts.contains { $0.id == snapshot.accountID } ? .siteUnavailable : .accountNotFound
-            draft.syncState = .failed
-            draft.lastError = error.localizedDescription
-            try? modelContext.save()
-            throw error
-        }
-        if snapshot.targetVisibility == .private && !account.supportsPrivateVisibility {
-            draft.syncState = .failed
-            draft.lastError = ReadLaterError.privateVisibilityUnsupported.localizedDescription
-            try? modelContext.save()
-            throw ReadLaterError.privateVisibilityUnsupported
-        }
-        if let vis = snapshot.targetVisibility, vis != .public, !account.supportedVisibilities.contains(vis) {
-            let error = MicropubError.badRequest("This site does not advertise '\(vis.rawValue)' visibility in q=config.")
-            draft.syncState = .failed
-            draft.lastError = error.localizedDescription
-            try? modelContext.save()
-            throw error
-        }
-        guard let token = try tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
-            draft.syncState = .failed
-            draft.lastError = DraftSyncError.missingAccessToken.localizedDescription
-            try? modelContext.save()
-            throw DraftSyncError.missingAccessToken
-        }
-
         syncingDraftIDs.insert(draftID)
-        draft.syncState = .syncing
-        draft.lastError = nil
-        try? modelContext.save()
         defer { syncingDraftIDs.remove(draftID) }
 
         do {
+            let account = try snapshot.deliveryAccount(in: currentAccounts?() ?? accounts)
+            guard let token = try tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
+                throw DraftSyncError.missingAccessToken
+            }
+            func checkAccess() throws {
+                let current = try snapshot.deliveryAccount(in: currentAccounts?() ?? accounts)
+                guard current.meURL == account.meURL, current.micropubEndpoint == account.micropubEndpoint,
+                      current.mediaEndpoint == account.mediaEndpoint,
+                      try tokenStore.loadToken(forAccountID: account.id) == token else {
+                    throw DraftSyncError.siteUnavailable
+                }
+            }
+            draft.syncState = .syncing
+            draft.updatedAt = .now
+            draft.lastError = nil
+            try modelContext.save()
+
             // 1. Upload pending media attachments sequentially, persisting each remoteURL immediately
             // so retries after a mid-sync failure never re-upload already succeeded files.
             let pendingCount = snapshot.attachments.filter { $0.remoteURL == nil }.count
@@ -208,30 +215,34 @@ public final class DraftSyncEngine {
 
                 completedCount += 1
                 snapshot.attachments[idx].remoteURL = remoteURL
-                if let liveDraft = fetchDraft(id: draftID, in: modelContext) {
-                    liveDraft.attachments = snapshot.attachments
-                    liveDraft.updatedAt = Date()
-                    try? modelContext.save()
-                }
+                guard let liveDraft = fetchDraft(id: draftID, in: modelContext),
+                      liveDraft.siteID == snapshot.siteID, liveDraft.syncState == .syncing
+                else { throw DraftSyncError.draftNotFound }
+                liveDraft.attachments = snapshot.attachments
+                liveDraft.updatedAt = Date()
+                try modelContext.save()
+                try checkAccess()
             }
 
             // 2. Submit Micropub create or update.
             let postInput = snapshot.toPostDraftInput()
             let canonicalURL: URL
-            if let existingURLString = snapshot.remoteURL,
-               let existingURL = URL(string: existingURLString)
-            {
+            if let existingURLString = snapshot.remoteURL {
+                guard let existingURL = URL(string: existingURLString), SecureRedirectPolicy.isHTTPOrHTTPS(existingURL) else {
+                    throw MicropubError.badRequest("The original post URL is unavailable.")
+                }
                 // Prefer the persisted baseline captured when editing began so offline updates accurately
                 // emit `delete` keys even when `fetchPost` fails or the token lacks `read` scope.
                 let original: MicropubPost?
                 if let savedOriginal = snapshot.originalPost {
                     original = savedOriginal
                 } else {
-                    original = try? await micropubClient.fetchPost(
-                        account: account,
-                        token: token,
-                        url: existingURL
-                    )
+                    do {
+                        original = try await micropubClient.fetchPost(account: account, token: token, url: existingURL)
+                    } catch MicropubError.insufficientScope {
+                        original = nil
+                    }
+                    try checkAccess()
                 }
                 canonicalURL = try await micropubClient.updatePost(
                     account: account,
@@ -249,19 +260,20 @@ public final class DraftSyncEngine {
             }
 
             // 3. Clean up staged files and remove synced LocalDraft.
-            storage.cleanupDraftMedia(draftID: draftID)
             if let liveDraft = fetchDraft(id: draftID, in: modelContext) {
                 modelContext.delete(liveDraft)
-                try? modelContext.save()
+                try modelContext.save()
             }
+            storage.cleanupDraftMedia(draftID: draftID)
             return canonicalURL
         } catch {
-            if let liveDraft = fetchDraft(id: draftID, in: modelContext) {
+            if let liveDraft = fetchDraft(id: draftID, in: modelContext),
+               liveDraft.siteID == snapshot.siteID {
                 let isOfflineError = Self.isTransientNetworkError(error)
                 liveDraft.syncState = isOfflineError ? .queued : .failed
                 liveDraft.lastError = error.localizedDescription
                 liveDraft.updatedAt = Date()
-                try? modelContext.save()
+                try modelContext.save()
             }
             throw error
         }
@@ -285,6 +297,8 @@ public final class DraftSyncEngine {
 
         var results: [UUID: Result<URL, Error>] = [:]
         for id in ids {
+            guard !syncingDraftIDs.contains(id), let draft = fetchDraft(id: id, in: modelContext),
+                  draft.syncState == .queued, siteID == nil || draft.siteID == siteID else { continue }
             do {
                 let url = try await syncDraft(
                     id: id,
@@ -323,5 +337,27 @@ public final class DraftSyncEngine {
         default:
             return false
         }
+    }
+}
+
+extension DraftSnapshot {
+    func deliveryAccount(in accounts: [Account]) throws -> Account {
+        guard let account = accounts.account(for: siteID) else {
+            throw accounts.contains { $0.id == accountID } ? DraftSyncError.siteUnavailable : .accountNotFound
+        }
+        if targetVisibility == .private && !account.supportsPrivateVisibility {
+            throw ReadLaterError.privateVisibilityUnsupported
+        }
+        if let vis = targetVisibility, vis != .public, !account.supportedVisibilities.contains(vis) {
+            throw MicropubError.badRequest("This site does not advertise '\(vis.rawValue)' visibility in q=config.")
+        }
+        guard remoteURL == nil ? account.canCreate : account.canUpdate else {
+            throw MicropubError.insufficientScope(scope: remoteURL == nil ? "create" : "update",
+                                                  description: "Re-authorize the original Site in Settings → Servers.")
+        }
+        if attachments.contains(where: { $0.remoteURL == nil }), !account.canUploadMedia {
+            throw MicropubError.insufficientScope(scope: "media", description: "Check media access on the original Site.")
+        }
+        return account
     }
 }
