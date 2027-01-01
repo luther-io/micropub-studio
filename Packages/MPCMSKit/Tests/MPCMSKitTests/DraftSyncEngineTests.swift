@@ -7,6 +7,78 @@ import Testing
 @Suite("Draft Sync Engine")
 @MainActor
 struct DraftSyncEngineTests {
+    @Test("An active share stays locked; interruption leaves a local draft for manual review")
+    func interruptedSync() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let context = ModelContext(try storage.makeModelContainer())
+        let snapshot = DraftSnapshot(accountID: UUID(), destinationUID: "notes", content: "Recover me", syncState: .syncing)
+        let draft = LocalDraft(snapshot: snapshot)
+        context.insert(draft)
+        try context.save()
+        let engine = DraftSyncEngine(storage: storage, startMonitoringNetwork: false)
+        let activeShare = try storage.lockDraft(snapshot.id)
+        try engine.recoverInterruptedDrafts(in: context)
+        #expect(draft.syncState == .syncing)
+        try activeShare.close()
+        try engine.recoverInterruptedDrafts(in: context)
+        #expect(draft.syncState == .localDraft)
+        #expect(draft.lastError != nil)
+        #expect(draft.content == snapshot.content && draft.siteID == snapshot.siteID)
+    }
+
+    @Test("Starting Studio during a share preserves staged media until the extension saves its draft")
+    func pendingShare() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let path = try storage.stageData(Data([42]), draftID: UUID(), attachmentID: UUID(), fileExtension: "png")
+        let file = try storage.safeFileURL(forRelativePath: path)
+        storage.garbageCollectOrphanedMedia(activeDraftIDs: [])
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: file.deletingLastPathComponent().path)
+        storage.garbageCollectOrphanedMedia(activeDraftIDs: [])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test("ISC-11: lost write access stops before uploading, keeping the original edit and media")
+    func unavailableEdit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let base = URL(string: "https://cms.example.org/")!
+        let account = Account(siteName: "Notes", meURL: base, siteURL: nil,
+                              micropubEndpoint: base.appending(path: "micropub"), mediaEndpoint: base.appending(path: "media"),
+                              tokenEndpoint: base.appending(path: "token"), scopes: ["create", "media"],
+                              destinations: [.init(uid: "notes", name: "Notes")])
+        let original = MicropubPost(uid: "1", url: base.appending(path: "1"), published: Date(timeIntervalSince1970: 1_800_000_000),
+                                    status: .published, content: "Original")
+        let id = UUID()
+        let path = try storage.stageData(Data([0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]),
+                                         draftID: id, attachmentID: UUID(), fileExtension: "png")
+        let snapshot = DraftSnapshot(id: id, accountID: account.id, destinationUID: "notes", remoteURL: original.url.absoluteString,
+                                     content: "Edited", attachments: [.init(kind: .photo, filename: "notes.png",
+                                     contentType: "image/png", localRelativePath: path)], syncState: .queued, originalPost: original)
+        let context = ModelContext(try storage.makeModelContainer())
+        context.insert(LocalDraft(snapshot: snapshot))
+        try context.save()
+        let session = MockURLProtocol.makeSession { _, _ in
+            Issue.record("Sent a request after update access was revoked")
+            throw URLError(.badURL)
+        }
+        let engine = DraftSyncEngine(micropubClient: MicropubClient(session: session), mediaClient: MediaClient(session: session),
+                                     storage: storage, startMonitoringNetwork: false)
+        await engine.syncAllQueued(modelContext: context, accounts: [account],
+                                   tokenStore: InMemoryTokenStore(initial: [account.id: "fixture"]))
+        let saved = try #require(context.fetch(FetchDescriptor<LocalDraft>()).first)
+        #expect(saved.syncState == .failed)
+        #expect(saved.content == snapshot.content)
+        #expect(saved.originalPost == original)
+        #expect(saved.attachments == snapshot.attachments)
+        #expect(try storage.safeFileURL(forRelativePath: path).checkResourceIsReachable())
+    }
+
     @Test("Persists uploaded attachment URL across mid-sync failure so retries never duplicate uploads")
     func idempotentRetryAfterFailure() async throws {
         let tempBase = FileManager.default.temporaryDirectory

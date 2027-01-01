@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SwiftData
 
@@ -218,21 +219,35 @@ public struct AppGroupStorage: Sendable {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    /// Removes any staged `DraftMedia/<uuid>` directories that have no matching persisted `LocalDraft`.
+    /// The app and Share extension are separate processes. The OS releases the lock on exit.
+    func lockDraft(_ id: UUID) throws -> FileHandle {
+        let directory = draftMediaDirectoryURL.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent(".sync").path
+        let fd = open(path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            if errno == EWOULDBLOCK { throw MicropubError.conflict("This draft is already syncing.") }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    /// The extension stages attachments before it inserts a draft. Give open shares a day to finish.
     public func garbageCollectOrphanedMedia(activeDraftIDs: Set<UUID>) {
         let fm = FileManager.default
+        let cutoff = Date.now.addingTimeInterval(-86_400)
         guard let entries = try? fm.contentsOfDirectory(
             at: draftMediaDirectoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else {
             return
         }
         for entry in entries {
-            guard let id = UUID(uuidString: entry.lastPathComponent) else { continue }
-            if !activeDraftIDs.contains(id) {
-                try? fm.removeItem(at: entry)
-            }
+            guard let id = UUID(uuidString: entry.lastPathComponent), !activeDraftIDs.contains(id),
+                  let modified = try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  modified < cutoff else { continue }
+            try? fm.removeItem(at: entry)
         }
     }
 

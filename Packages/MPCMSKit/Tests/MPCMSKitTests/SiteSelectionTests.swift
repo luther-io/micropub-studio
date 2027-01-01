@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftData
 import Testing
 @testable import MPCMSKit
@@ -160,7 +161,176 @@ struct SiteSelectionTests {
     }
 
     @MainActor
-    @Test("ISC-5,6: retained draft targets survive restart and cannot redirect to a remaining Site")
+    @Test("ISC-12: Share actions stay on the displayed Site through immediate delivery and handoff",
+          arguments: ShareAction.allCases)
+    func shareActions(_ action: ShareAction) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let account = server()
+        let target = account.sites[1].id
+        let page = "https://example.org/story"
+        let snapshot = try action.snapshot(
+            id: UUID(), siteID: target, postType: .bookmark, title: "Story", targetURL: page,
+            commentary: "Comment", tags: ["tag"], attachments: []
+        )
+        let tokens = InMemoryTokenStore(initial: [account.id: "fixture"])
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let session = MockURLProtocol.makeSession { request, body in
+            let attempt = attempts.withLock { $0 += 1; return $0 }
+            let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(payload["mp-destination"] as? String == target.uid)
+            let props = try #require(payload["properties"] as? [String: Any])
+            #expect(props["bookmark-of"] as? [String] == [page])
+            #expect(props["post-status"] as? [String] == [action == .serverDraft ? "draft" : "published"])
+            if action == .readLater {
+                #expect(props["visibility"] as? [String] == ["private"])
+                #expect(props["content"] == nil && props["category"] == nil && props["photo"] == nil)
+            } else {
+                #expect(props["visibility"] == nil)
+                #expect(props["category"] as? [String] == ["tag"])
+            }
+            if attempt == 1 && (action == .readLater || action == .serverDraft) {
+                throw URLError(.notConnectedToInternet)
+            }
+            return (makeHTTPResponse(url: request.url!, statusCode: 201, headers: ["Location": page]), Data())
+        }
+        let engine = DraftSyncEngine(micropubClient: MicropubClient(session: session), storage: storage,
+                                     startMonitoringNetwork: false)
+        do {
+            let share = ModelContext(try storage.makeModelContainer())
+            try LocalDraft.save(snapshot, in: share)
+            if action != .offlineQueue {
+                #expect(snapshot.syncState == .localDraft)
+                do {
+                    try await engine.syncDraft(id: snapshot.id, modelContext: share, accounts: [account], tokenStore: tokens)
+                } catch let error as URLError {
+                    #expect(error.code == .notConnectedToInternet)
+                }
+            }
+        }
+        let app = ModelContext(try storage.makeModelContainer())
+        if action != .publishNow {
+            let draft = try #require(app.fetch(FetchDescriptor<LocalDraft>()).first)
+            #expect(draft.syncState == .queued && draft.siteID == target)
+            let results = await engine.syncAllQueued(modelContext: app, accounts: [account], tokenStore: tokens)
+            #expect(try results[snapshot.id]?.get().absoluteString == page)
+        }
+        #expect(try app.fetchCount(FetchDescriptor<LocalDraft>()) == 0)
+        #expect(attempts.withLock { $0 } == (action == .serverDraft || action == .readLater ? 2 : 1))
+    }
+
+    @MainActor
+    @Test("ISC-10: after restart a partial upload resumes only on the original Site")
+    func interruptedShare() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let account = server()
+        let target = account.sites[1].id
+        let tokens = InMemoryTokenStore(initial: [account.id: "fixture"])
+        let id = UUID()
+        let files = try ["first.png", "second.png"].map { name in
+            let path = try storage.stageData(Data([0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]),
+                                             draftID: id, attachmentID: UUID(), fileExtension: "png")
+            return DraftAttachment(kind: .photo, filename: name, contentType: "image/png", localRelativePath: path)
+        }
+        let snapshot = try ShareAction.offlineQueue.snapshot(
+            id: id, siteID: target, postType: .photo, title: "Offline", targetURL: "",
+            commentary: "Field notes", tags: [], attachments: files
+        )
+        let uploads = OSAllocatedUnfairLock(initialState: [String]())
+        let session = MockURLProtocol.makeSession { request, body in
+            let url = try #require(request.url)
+            if url.path == "/media" {
+                let form = String(decoding: body, as: UTF8.self)
+                #expect(form.contains("name=\"mp-destination\"\r\n\r\n\(target.uid!)\r\n"))
+                let name = form.contains("first.png") ? "first" : "second"
+                let count = uploads.withLock { $0.append(name); return $0.count }
+                if count == 2 { throw URLError(.networkConnectionLost) }
+                return (makeHTTPResponse(url: url, statusCode: 201,
+                                         headers: ["Location": "https://example.org/\(name).png"]), Data())
+            }
+            let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(payload["mp-destination"] as? String == target.uid)
+            let props = try #require(payload["properties"] as? [String: Any])
+            #expect(props["photo"] as? [String] == ["https://example.org/first.png", "https://example.org/second.png"])
+            return (makeHTTPResponse(url: url, statusCode: 201, headers: ["Location": "https://example.org/photo"]), Data())
+        }
+        func engine() -> DraftSyncEngine {
+            DraftSyncEngine(micropubClient: MicropubClient(session: session), mediaClient: MediaClient(session: session),
+                            storage: storage, startMonitoringNetwork: false)
+        }
+        do {
+            let share = ModelContext(try storage.makeModelContainer())
+            try LocalDraft.save(snapshot, in: share)
+            await engine().syncAllQueued(modelContext: share, accounts: [account], tokenStore: tokens)
+            let draft = try #require(share.fetch(FetchDescriptor<LocalDraft>()).first)
+            #expect(draft.syncState == .queued && draft.attachments[0].remoteURL != nil)
+            try LocalDraft.save(snapshot, in: share)
+            try storage.saveSettings(StoredAppSettings(accounts: [account], selectedAccountID: account.id,
+                                                       selectedDestinationUID: garden.uid))
+        }
+        let app = ModelContext(try storage.makeModelContainer())
+        let settings = storage.loadSettings()
+        #expect(settings.selectedSiteID != target)
+        let results = await engine().syncAllQueued(modelContext: app, accounts: settings.accounts, tokenStore: tokens)
+        #expect(try results[id]?.get().absoluteString == "https://example.org/photo")
+        #expect(uploads.withLock { $0 } == ["first", "second", "second"])
+        #expect(try app.fetchCount(FetchDescriptor<LocalDraft>()) == 0)
+    }
+
+    @MainActor
+    @Test("ISC-11: revoked access or a new login cannot claim an existing draft")
+    func changedLogin() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let context = ModelContext(try storage.makeModelContainer())
+        let original = server()
+        var revoked = original
+        revoked.needsReauthorization = true
+        var replacement = server()
+        replacement.meURL = URL(string: "https://cms.example.com/profiles/other")!
+        let tokens = InMemoryTokenStore(initial: [original.id: "old", replacement.id: "new"])
+        let session = MockURLProtocol.makeSession { _, _ in
+            Issue.record("A lost grant cannot be replaced by a different login")
+            throw URLError(.badURL)
+        }
+        let engine = DraftSyncEngine(micropubClient: MicropubClient(session: session),
+                                     storage: storage, startMonitoringNetwork: false)
+        for current in [revoked, replacement] {
+            let snapshot = DraftSnapshot(accountID: original.id, destinationUID: notes.uid,
+                                         content: "Do not redirect", syncState: .queued)
+            try LocalDraft.save(snapshot, in: context)
+            engine.currentAccounts = { [current] in [current] }
+            let results = await engine.syncAllQueued(modelContext: context, accounts: [original], tokenStore: tokens)
+            let expected: DraftSyncError = current.id == original.id ? .siteUnavailable : .accountNotFound
+            #expect(throws: expected) { try results[snapshot.id]?.get() }
+        }
+        let drafts = try context.fetch(FetchDescriptor<LocalDraft>())
+        #expect(drafts.count == 2 && drafts.allSatisfy { $0.syncState == .failed && $0.siteID == original.sites[1].id })
+    }
+
+    @MainActor
+    @Test("ISC-10: an explicit change of Site discards cached upload URLs")
+    func changeSiteAfterUpload() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let context = ModelContext(try AppGroupStorage(baseDirectoryURL: root).makeModelContainer(inMemory: true))
+        let file = DraftAttachment(kind: .photo, filename: "photo.png", contentType: "image/png",
+                                   localRelativePath: "photo.png", remoteURL: URL(string: "https://example.org/upload.png"))
+        var snapshot = DraftSnapshot(accountID: server().id, destinationUID: notes.uid, attachments: [file], syncState: .failed)
+        try LocalDraft.save(snapshot, in: context)
+        snapshot.destinationUID = garden.uid
+        try LocalDraft.save(snapshot, in: context)
+        let draft = try #require(context.fetch(FetchDescriptor<LocalDraft>()).first)
+        #expect(draft.attachments.first?.remoteURL == nil)
+        #expect(draft.attachments.first?.localRelativePath == file.localRelativePath)
+    }
+
+    @MainActor
+    @Test("ISC-11: retained draft targets survive restart and cannot redirect to a remaining Site")
     func draftTargets() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -24,6 +24,17 @@ struct DraftQueueView: View {
         accountDrafts.filter { $0.syncState == .localDraft }
     }
 
+    private var unavailableDrafts: [LocalDraft] {
+        allDrafts.filter { appState.accounts.account(for: $0.siteID) == nil }
+    }
+
+    private var syncMessage: String {
+        if !appState.autoSyncEnabled { return "Automatic sync is off. Use Sync Now when online." }
+        return appState.syncEngine.isOnline
+            ? "Online — queued posts sync automatically"
+            : "Offline — queued posts will sync when reconnected"
+    }
+
     var body: some View {
         @Bindable var state = appState
 
@@ -38,13 +49,9 @@ struct DraftQueueView: View {
                     Image(systemName: appState.syncEngine.isOnline ? "wifi" : "wifi.slash")
                         .foregroundStyle(appState.syncEngine.isOnline ? .green : .orange)
                         .accessibilityHidden(true)
-                    Text(
-                        appState.syncEngine.isOnline
-                            ? "Online — queued posts sync automatically"
-                            : "Offline — queued posts will sync when reconnected"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text(syncMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Spacer()
                 }
             }
@@ -64,11 +71,26 @@ struct DraftQueueView: View {
                     }
                 }
             }
+
+            if !unavailableDrafts.isEmpty {
+                Section {
+                    DisclosureGroup("Unavailable Sites (\(unavailableDrafts.count))") {
+                        Text("These drafts stay on this device. Restore access in Settings → Servers or open a draft to copy its contents.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(unavailableDrafts) { draft in
+                            NavigationLink(value: draft.id) {
+                                Label(draft.toSnapshot().displayTitle, systemImage: "lock")
+                            }
+                        }
+                    }
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(StudioTheme.canvas)
             .overlay {
-                if accountDrafts.isEmpty {
+                if accountDrafts.isEmpty && unavailableDrafts.isEmpty {
                     ContentUnavailableView {
                         Label("No Local Drafts", systemImage: "tray")
                     } description: {
@@ -107,7 +129,9 @@ struct DraftQueueView: View {
                     Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .help("Sync all queued drafts now")
-                .disabled(!appState.syncEngine.isOnline || queuedOrFailedDrafts.isEmpty)
+                .disabled(!appState.syncEngine.isOnline || !queuedOrFailedDrafts.contains {
+                    $0.syncState == .queued || $0.syncState == .failed
+                })
             }
         }
         .confirmationDialog(
@@ -134,7 +158,7 @@ struct DraftQueueView: View {
 
     private func draftListRow(_ draft: LocalDraft) -> some View {
         let snapshot = draft.toSnapshot()
-        let isSyncing = appState.syncEngine.syncingDraftIDs.contains(draft.id)
+        let isSyncing = draft.syncState == .syncing || appState.syncEngine.syncingDraftIDs.contains(draft.id)
 
         return NavigationLink(value: draft.id) {
             VStack(alignment: .leading, spacing: 6) {
@@ -176,37 +200,41 @@ struct DraftQueueView: View {
             .accessibilityElement(children: .combine)
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                draftPendingDelete = draft
-            } label: {
-                Label("Delete", systemImage: "trash")
+            if !isSyncing {
+                Button(role: .destructive) {
+                    draftPendingDelete = draft
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                Button {
+                    onOpenComposer(.editDraft(draftID: draft.id))
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+                .tint(.accentColor)
             }
-            Button {
-                onOpenComposer(.editDraft(draftID: draft.id))
-            } label: {
-                Label("Edit", systemImage: "pencil")
-            }
-            .tint(.accentColor)
         }
         .contextMenu {
-            Button {
-                onOpenComposer(.editDraft(draftID: draft.id))
-            } label: {
-                Label("Edit in Composer", systemImage: "pencil")
-            }
-            if snapshot.syncState == .queued || snapshot.syncState == .failed {
+            if !isSyncing {
                 Button {
-                    Task { await syncSingle(draftID: draft.id) }
+                    onOpenComposer(.editDraft(draftID: draft.id))
                 } label: {
-                    Label(snapshot.syncState == .failed ? "Retry Sync" : "Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Edit in Composer", systemImage: "pencil")
                 }
-                .disabled(isSyncing || !appState.syncEngine.isOnline)
-            }
-            Divider()
-            Button(role: .destructive) {
-                draftPendingDelete = draft
-            } label: {
-                Label("Delete Draft", systemImage: "trash")
+                if snapshot.syncState == .queued || snapshot.syncState == .failed {
+                    Button {
+                        Task { await syncSingle(draftID: draft.id) }
+                    } label: {
+                        Label(snapshot.syncState == .failed ? "Retry Sync" : "Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(!appState.syncEngine.isOnline)
+                }
+                Divider()
+                Button(role: .destructive) {
+                    draftPendingDelete = draft
+                } label: {
+                    Label("Delete Draft", systemImage: "trash")
+                }
             }
         }
     }
@@ -305,13 +333,16 @@ struct DraftDetailView: View {
     @State private var confirmDelete = false
 
     private var draft: LocalDraft? {
-        allDrafts.first(where: { $0.id == draftID && $0.siteID == appState.selectedSiteID })
+        allDrafts.first {
+            $0.id == draftID && ($0.siteID == appState.selectedSiteID || appState.accounts.account(for: $0.siteID) == nil)
+        }
     }
 
     var body: some View {
         if let draft {
             let snapshot = draft.toSnapshot()
-            let isSyncing = appState.syncEngine.syncingDraftIDs.contains(draft.id)
+            let isSyncing = draft.syncState == .syncing || appState.syncEngine.syncingDraftIDs.contains(draft.id)
+            let unavailable = appState.accounts.account(for: snapshot.siteID) == nil
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -341,8 +372,21 @@ struct DraftDetailView: View {
                             .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                     }
 
-                    WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        detailButtons(draft: draft, snapshot: snapshot, isSyncing: isSyncing)
+                    if unavailable {
+                        Label("Original Site unavailable. This draft cannot sync.", systemImage: "lock")
+                            .foregroundStyle(StudioTheme.amber)
+                        let text = [snapshot.title, snapshot.summary, snapshot.content, snapshot.bookmarkOf,
+                                    snapshot.inReplyTo, snapshot.remoteURL ?? "", snapshot.tags.joined(separator: ", ")]
+                            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+                        if !text.isEmpty {
+                            Text(text).textSelection(.enabled)
+                            ShareLink("Share Draft Text", item: text)
+                        }
+                    }
+                    if !isSyncing {
+                        WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            detailButtons(draft: draft, snapshot: snapshot, unavailable: unavailable)
+                        }
                     }
 
                     if !snapshot.attachments.isEmpty {
@@ -369,12 +413,18 @@ struct DraftDetailView: View {
                                         }
                                     }
                                     Spacer()
+                                    if unavailable, let path = att.localRelativePath,
+                                       let url = appState.storage.fileURL(forRelativePath: path) {
+                                        ShareLink(item: url)
+                                    } else if unavailable, let url = att.remoteURL {
+                                        ShareLink(item: url)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    if !snapshot.content.isEmpty {
+                    if !unavailable && !snapshot.content.isEmpty {
                         if snapshot.contentFormat == .markdown {
                             MarkdownPreviewView(markdown: snapshot.content)
                         } else {
@@ -383,7 +433,7 @@ struct DraftDetailView: View {
                         }
                     }
 
-                    if !snapshot.tags.isEmpty {
+                    if !unavailable && !snapshot.tags.isEmpty {
                         FlowTagsView(tags: snapshot.tags)
                     }
                 }
@@ -424,18 +474,20 @@ struct DraftDetailView: View {
     }
 
     @ViewBuilder
-    private func detailButtons(draft: LocalDraft, snapshot: DraftSnapshot, isSyncing: Bool) -> some View {
-        Button {
-            onOpenComposer(.editDraft(draftID: draft.id))
-        } label: {
-            Label("Open in Composer", systemImage: "pencil")
-                .lineLimit(1)
+    private func detailButtons(draft: LocalDraft, snapshot: DraftSnapshot, unavailable: Bool) -> some View {
+        if !unavailable {
+            Button {
+                onOpenComposer(.editDraft(draftID: draft.id))
+            } label: {
+                Label("Open in Composer", systemImage: "pencil")
+                    .lineLimit(1)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle(radius: 10))
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .fixedSize(horizontal: true, vertical: false)
 
-        if snapshot.syncState == .queued || snapshot.syncState == .failed {
+        if !unavailable, snapshot.syncState == .queued || snapshot.syncState == .failed {
             Button {
                 Task {
                     do {
@@ -460,7 +512,7 @@ struct DraftDetailView: View {
             .buttonStyle(.bordered)
             .buttonBorderShape(.roundedRectangle(radius: 10))
             .fixedSize(horizontal: true, vertical: false)
-            .disabled(isSyncing || !appState.syncEngine.isOnline)
+            .disabled(!appState.syncEngine.isOnline)
         }
 
         Button(role: .destructive) {

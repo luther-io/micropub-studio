@@ -51,6 +51,39 @@ public enum DraftSyncState: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum ShareAction: String, CaseIterable, Identifiable, Sendable {
+    case readLater = "Read Later (Private)"
+    case publishNow = "Publish Now"
+    case serverDraft = "Server Draft"
+    case offlineQueue = "Queue Offline"
+
+    public var id: String { rawValue }
+
+    public func snapshot(
+        id: UUID, siteID: SiteID, postType: PostType, title: String, targetURL: String,
+        commentary: String, tags: [String], attachments: [DraftAttachment]
+    ) throws -> DraftSnapshot {
+        let target = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if postType == .bookmark || postType == .reply || self == .readLater {
+            guard let url = URL(string: target), SecureRedirectPolicy.isHTTPOrHTTPS(url) else {
+                throw MicropubError.badRequest("Enter a valid http:// or https:// URL.")
+            }
+        }
+        if self == .readLater {
+            return DraftSnapshot(id: id, accountID: siteID.accountID, destinationUID: siteID.uid,
+                                 postType: .bookmark, title: title, bookmarkOf: target, targetVisibility: .private)
+        }
+        // Only hand off to auto-sync on an explicit queue or after a transient failure.
+        return DraftSnapshot(
+            id: id, accountID: siteID.accountID, destinationUID: siteID.uid, postType: postType,
+            title: title, content: commentary, bookmarkOf: postType == .bookmark ? target : "",
+            inReplyTo: postType == .reply ? target : "", tags: tags,
+            targetStatus: self == .serverDraft ? .draft : .published, attachments: attachments,
+            syncState: self == .offlineQueue ? .queued : .localDraft
+        )
+    }
+}
+
 public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public let id: UUID
     public var accountID: UUID
@@ -293,7 +326,39 @@ public final class LocalDraft {
         )
     }
 
-    public func apply(snapshot: DraftSnapshot) {
+    @MainActor
+    public static func save(_ snapshot: DraftSnapshot, in context: ModelContext) throws {
+        let id = snapshot.id
+        let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == id })
+        if let existing = try context.fetch(descriptor).first {
+            guard existing.syncState != .syncing else { throw MicropubError.conflict("This draft is already syncing.") }
+            try existing.apply(snapshot: snapshot)
+        } else {
+            context.insert(LocalDraft(snapshot: snapshot))
+        }
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    private func apply(snapshot: DraftSnapshot) throws {
+        let sameSite = snapshot.siteID == siteID
+        if !sameSite && (remoteURL != nil || snapshot.attachments.contains { $0.localRelativePath == nil }) {
+            throw DraftSyncError.siteUnavailable
+        }
+        let previous = attachments
+        let merged = snapshot.attachments.map { item in
+            guard let path = item.localRelativePath else { return item }
+            var updated = item
+            // The editor may still hold the pre-upload version after a partial failure.
+            updated.remoteURL = sameSite ? previous.first {
+                $0.id == item.id && $0.localRelativePath == path
+            }?.remoteURL : nil
+            return updated
+        }
         self.accountID = snapshot.accountID
         self.destinationUID = snapshot.destinationUID
         self.remoteURL = snapshot.remoteURL
@@ -309,7 +374,7 @@ public final class LocalDraft {
         self.targetStatusRaw = snapshot.targetStatus.rawValue
         self.targetVisibilityRaw = snapshot.targetVisibility?.rawValue
         self.publishedAt = snapshot.publishedAt
-        self.attachments = snapshot.attachments
+        self.attachments = merged
         self.syncStateRaw = snapshot.syncState.rawValue
         self.lastError = snapshot.lastError
         self.originalPost = snapshot.originalPost

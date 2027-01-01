@@ -20,9 +20,10 @@ struct MPCMSStudioApp: App {
         }
 
         // Garbage-collect any orphaned staged media directories left behind by crashes or dismissed sheets.
-        let context = ModelContext(container)
-        let activeIDs = Set(((try? context.fetch(FetchDescriptor<LocalDraft>())) ?? []).map(\.id))
-        storage.garbageCollectOrphanedMedia(activeDraftIDs: activeIDs)
+        if !state.isUsingInMemoryDraftStore,
+           let drafts = try? container.mainContext.fetch(FetchDescriptor<LocalDraft>()) {
+            storage.garbageCollectOrphanedMedia(activeDraftIDs: Set(drafts.map(\.id)))
+        }
 
         state.configureAutoSync(modelContainer: container)
         self._appState = State(initialValue: state)

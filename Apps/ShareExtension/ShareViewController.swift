@@ -1,6 +1,5 @@
 import Foundation
 import MPCMSKit
-import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 #if canImport(UIKit)
@@ -323,22 +322,6 @@ private struct ShareLoadingView: View {
     }
 }
 
-@MainActor
-private func cleanupAbandonedDraft(draftID: UUID, storage: AppGroupStorage) {
-    storage.cleanupDraftMedia(draftID: draftID)
-    if let container = try? storage.makeModelContainer() {
-        let context = ModelContext(container)
-        let targetID = draftID
-        let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == targetID })
-        if let drafts = try? context.fetch(descriptor) {
-            for draft in drafts {
-                context.delete(draft)
-            }
-            try? context.save()
-        }
-    }
-}
-
 #if canImport(UIKit)
 final class ShareViewController: UIViewController {
     private let storage = AppGroupStorage()
@@ -363,7 +346,7 @@ final class ShareViewController: UIViewController {
             guard let self else { return }
             let payload = await SharePayloadExtractor.extract(from: items, storage: self.storage)
             guard !Task.isCancelled else {
-                cleanupAbandonedDraft(draftID: payload.draftID, storage: self.storage)
+                self.storage.cleanupDraftMedia(draftID: payload.draftID)
                 return
             }
             self.embedComposer(payload: payload)
@@ -378,9 +361,7 @@ final class ShareViewController: UIViewController {
                 self?.extensionContext?.completeRequest(returningItems: nil)
             },
             onCancel: { [weak self] in
-                if let self {
-                    cleanupAbandonedDraft(draftID: payload.draftID, storage: self.storage)
-                }
+                self?.storage.cleanupDraftMedia(draftID: payload.draftID)
                 self?.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
             }
         )
@@ -434,7 +415,7 @@ final class ShareViewController: NSViewController {
             guard let self else { return }
             let payload = await SharePayloadExtractor.extract(from: items, storage: self.storage)
             guard !Task.isCancelled else {
-                cleanupAbandonedDraft(draftID: payload.draftID, storage: self.storage)
+                self.storage.cleanupDraftMedia(draftID: payload.draftID)
                 return
             }
             self.embedComposer(payload: payload)
@@ -449,9 +430,7 @@ final class ShareViewController: NSViewController {
                 self?.extensionContext?.completeRequest(returningItems: nil)
             },
             onCancel: { [weak self] in
-                if let self {
-                    cleanupAbandonedDraft(draftID: payload.draftID, storage: self.storage)
-                }
+                self?.storage.cleanupDraftMedia(draftID: payload.draftID)
                 self?.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
             }
         )
