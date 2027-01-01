@@ -463,6 +463,7 @@ struct ReadLaterClientTests {
         let snapshot = DraftSnapshot(
             id: draftID,
             accountID: olderAccount.id,
+            destinationUID: olderAccount.sites[0].id.uid,
             postType: .bookmark,
             title: "Private Link",
             bookmarkOf: "https://example.org/secret",

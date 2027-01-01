@@ -27,7 +27,7 @@ struct ComposerView: View {
     }
 
     private struct ContentFingerprint: Equatable {
-        var accountID: UUID
+        var siteID: SiteID
         var postType: PostType
         var visibility: PostVisibility
         var title: String
@@ -51,7 +51,7 @@ struct ComposerView: View {
     let route: ComposerRoute
 
     @State private var draftID: UUID = UUID()
-    @State private var accountID: UUID = UUID()
+    @State private var siteID = SiteID(accountID: UUID(), uid: nil)
     @State private var remoteURL: URL?
     @State private var originalPost: MicropubPost?
     @State private var existedInSwiftData = false
@@ -93,7 +93,7 @@ struct ComposerView: View {
     @FocusState private var isEditorFocused: Bool
 
     private var account: Account? {
-        appState.accounts.first(where: { $0.id == accountID }) ?? appState.selectedAccount
+        appState.accounts.account(for: siteID)
     }
 
     private var isEditingExistingPost: Bool {
@@ -106,7 +106,7 @@ struct ComposerView: View {
 
     private var currentFingerprint: ContentFingerprint {
         ContentFingerprint(
-            accountID: accountID,
+            siteID: siteID,
             postType: postType,
             visibility: visibility,
             title: title,
@@ -198,7 +198,7 @@ struct ComposerView: View {
 
     private var suggestedTags: [String] {
         let trimmed = tagInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sourceTags = (accountID == appState.selectedAccount?.id)
+        let sourceTags = (siteID == appState.selectedSiteID)
             ? appState.availableTags
             : (alternateAccountCategories ?? [])
         return sourceTags.filter { cat in
@@ -241,7 +241,7 @@ struct ComposerView: View {
                 }
             }
             .navigationTitle(isEditingExistingPost ? "Edit \(postType.displayName)" : "New \(postType.displayName)")
-            .navigationSubtitle(account?.siteName ?? "")
+            .navigationSubtitle(account?.siteLabel ?? "Site unavailable")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(isSubmitting)
@@ -260,6 +260,7 @@ struct ComposerView: View {
                         } label: {
                             Label("Save as Server Draft", systemImage: "doc.badge.clock")
                         }
+                        .disabled(account == nil)
                         Button {
                             if !tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 addTagFromInput()
@@ -270,6 +271,7 @@ struct ComposerView: View {
                         } label: {
                             Label("Add to Offline Queue", systemImage: "tray.and.arrow.up")
                         }
+                        .disabled(account == nil)
                         Button {
                             if !tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 addTagFromInput()
@@ -389,29 +391,14 @@ struct ComposerView: View {
                     selectedPhotoItems = []
                 }
             }
-            .onChange(of: accountID) { _, newAccountID in
-                // Never carry another account's uploaded remoteURL across sites.
-                for idx in attachments.indices where attachments[idx].localRelativePath != nil {
-                    attachments[idx].remoteURL = nil
-                }
-                if let acct = account {
-                    if postType == .video && !acct.supportsVideo {
-                        postType = .note
-                    }
-                }
-                if newAccountID == appState.selectedAccount?.id {
-                    alternateAccountCategories = nil
-                } else if let acct = appState.accounts.first(where: { $0.id == newAccountID }) {
-                    alternateAccountCategories = []
-                    Task {
-                        guard let token = try? appState.tokenStore.loadToken(forAccountID: acct.id),
-                              let fetched = try? await appState.micropubClient.fetchCategories(account: acct, token: token),
-                              self.accountID == newAccountID
-                        else { return }
-                        alternateAccountCategories = fetched.sorted {
-                            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-                        }
-                    }
+            .task(id: siteID == appState.selectedSiteID ? nil : account) {
+                alternateAccountCategories = nil
+                guard let acct = account, siteID != appState.selectedSiteID,
+                      let token = try? appState.tokenStore.loadToken(forAccountID: acct.id),
+                      let fetched = try? await appState.micropubClient.fetchCategories(account: acct, token: token),
+                      !Task.isCancelled, account == acct else { return }
+                alternateAccountCategories = fetched.sorted {
+                    $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
                 }
             }
             .dropDestination(for: URL.self) { urls, _ in
@@ -470,9 +457,6 @@ struct ComposerView: View {
                 }
                 if appState.categories.isEmpty {
                     Task { await appState.refreshCategories() }
-                }
-                if account?.supportedVisibilities.isEmpty == true {
-                    Task { await appState.refreshConfigSilentlyIfNeeded() }
                 }
             }
             .task(id: currentFingerprint) {
@@ -556,38 +540,37 @@ struct ComposerView: View {
     @ViewBuilder
     private var topBarPickers: some View {
         if let acct = account {
-            if appState.accounts.count > 1, !isEditingExistingPost, !hasRemoteOnlyAttachment {
+            if appState.accounts.flatMap(\.sites).count > 1, !isEditingExistingPost, !hasRemoteOnlyAttachment {
                 Menu {
-                    ForEach(appState.accounts) { item in
-                        Button {
-                            accountID = item.id
-                        } label: {
-                            Label(
-                                item.siteName,
-                                systemImage: item.id == acct.id
-                                    ? "checkmark"
-                                    : (item.isMicroBlog ? "bubble.left.and.text.bubble.right.fill" : "globe")
-                            )
-                        }
+                    SiteMenuContent(accounts: appState.accounts, selected: siteID) { target in
+                        guard target != siteID, let next = appState.accounts.account(for: target) else { return }
+                        alternateAccountCategories = nil
+                        for index in attachments.indices { attachments[index].remoteURL = nil }
+                        if postType == .video && !next.supportsVideo { postType = .note }
+                        siteID = target
                     }
                 } label: {
                     SiteBadgePill(account: acct, showChevron: true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Destination site: \(acct.siteName)")
+                .disabled(isSubmitting)
+                .accessibilityLabel("Destination site: \(acct.siteLabel)")
                 .accessibilityHint("Choose which site to publish this post to")
                 .help("Select destination site")
             } else {
                 SiteBadgePill(account: acct, showChevron: false)
-                    .accessibilityLabel("Site: \(acct.siteName)")
+                    .accessibilityLabel("Site: \(acct.siteLabel)")
                     .help(
                         isEditingExistingPost
-                            ? "Editing existing post on \(acct.siteName)"
+                            ? "Editing existing post on \(acct.siteLabel)"
                             : (hasRemoteOnlyAttachment
                                 ? "Cannot change site after attaching remote media"
-                                : "Publishing to \(acct.siteName)")
+                                : "Publishing to \(acct.siteLabel)")
                     )
             }
+        } else {
+            Label("Original Site unavailable · Local draft only", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(StudioTheme.amber)
         }
 
         Picker("Post Type", selection: $postType) {
@@ -640,7 +623,7 @@ struct ComposerView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Uploading media to \(account?.siteName ?? "site")… \(Int(progress * 100))%")
+                    Text("Uploading media to \(account?.siteLabel ?? "site")… \(Int(progress * 100))%")
                         .font(.caption.weight(.medium))
                     Spacer()
                 }
@@ -651,7 +634,7 @@ struct ComposerView: View {
             .background(StudioTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
             .padding(.horizontal)
         case .submitting(let status):
-            let siteName = account?.siteName ?? "site"
+            let siteName = account?.siteLabel ?? "site"
             let label = isEditingExistingPost
                 ? "Updating post on \(siteName)…"
                 : (status == .draft ? "Saving server draft to \(siteName)…" : "Publishing to \(siteName)…")
@@ -1196,7 +1179,7 @@ struct ComposerView: View {
             if !suggestedTags.isEmpty {
                 let displayed = showAllSuggestedTags ? suggestedTags : Array(suggestedTags.prefix(12))
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Tags on \(account?.siteName ?? "site")")
+                    Text("Tags on \(account?.siteLabel ?? "site")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     WrappingFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -1289,9 +1272,9 @@ struct ComposerView: View {
         self.compactShowPreview = false
 
         switch route {
-        case .new(let newDraftID, let acctID, let initialType, let initialMediaURL, let initialMediaIsVideo):
+        case .new(let newDraftID, let target, let initialType, let initialMediaURL, let initialMediaIsVideo):
             self.draftID = newDraftID
-            self.accountID = acctID
+            self.siteID = target
             self.existedInSwiftData = false
             self.visibility = .public
             if let initialType {
@@ -1316,8 +1299,8 @@ struct ComposerView: View {
                 ]
             }
 
-        case .editPost(let acctID, let post):
-            self.accountID = acctID
+        case .editPost(let target, let post):
+            self.siteID = target
             self.remoteURL = post.url
             self.originalPost = post
             self.existedInSwiftData = false
@@ -1358,7 +1341,7 @@ struct ComposerView: View {
             if let existing = (try? modelContext.fetch(descriptor))?.first {
                 let snap = existing.toSnapshot()
                 self.draftID = snap.id
-                self.accountID = snap.accountID
+                self.siteID = snap.siteID
                 self.remoteURL = snap.remoteURL.flatMap(URL.init(string:))
                 self.originalPost = snap.originalPost
                 self.existedInSwiftData = true
@@ -1501,7 +1484,8 @@ struct ComposerView: View {
     private func makeSnapshot(targetStatus: PostStatus, syncState: DraftSyncState) -> DraftSnapshot {
         DraftSnapshot(
             id: draftID,
-            accountID: accountID,
+            accountID: siteID.accountID,
+            destinationUID: siteID.uid,
             remoteURL: remoteURL?.absoluteString,
             postType: postType,
             title: title,
@@ -1553,7 +1537,7 @@ struct ComposerView: View {
     }
 
     private func submit(targetStatus: PostStatus) {
-        guard !isSubmitting else { return }
+        guard !isSubmitting, let destination = account else { return }
         titleLookup.cancel()
         composerError = nil
         composerNotice = nil
@@ -1599,7 +1583,7 @@ struct ComposerView: View {
                         }
                     }
                 )
-                let siteName = account?.siteName ?? "site"
+                let siteName = destination.siteLabel
                 let savedPrivately = !isEditingExistingPost && targetStatus == .published && effectiveTargetVisibility == .private
                 let successMessage = isEditingExistingPost
                     ? "Post updated on \(siteName)"

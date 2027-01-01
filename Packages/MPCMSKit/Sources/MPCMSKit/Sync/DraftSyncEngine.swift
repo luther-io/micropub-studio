@@ -6,6 +6,7 @@ import SwiftData
 public enum DraftSyncError: LocalizedError, Sendable, Equatable {
     case draftNotFound
     case accountNotFound
+    case siteUnavailable
     case missingAccessToken
     case missingStagedAttachment(String)
 
@@ -15,6 +16,8 @@ public enum DraftSyncError: LocalizedError, Sendable, Equatable {
             "Draft could not be found."
         case .accountNotFound:
             "The site account for this draft is no longer signed in."
+        case .siteUnavailable:
+            "The original Site is unavailable or unknown. Check Site access in Settings → Servers."
         case .missingAccessToken:
             "No access token found for this site. Please sign in again."
         case .missingStagedAttachment(let name):
@@ -91,11 +94,12 @@ public final class DraftSyncEngine {
         }
         var snapshot = draft.toSnapshot()
 
-        guard let account = accounts.first(where: { $0.id == snapshot.accountID }) else {
+        guard let account = accounts.account(for: snapshot.siteID) else {
+            let error: DraftSyncError = accounts.contains { $0.id == snapshot.accountID } ? .siteUnavailable : .accountNotFound
             draft.syncState = .failed
-            draft.lastError = DraftSyncError.accountNotFound.localizedDescription
+            draft.lastError = error.localizedDescription
             try? modelContext.save()
-            throw DraftSyncError.accountNotFound
+            throw error
         }
         if snapshot.targetVisibility == .private && !account.supportsPrivateVisibility {
             draft.syncState = .failed
@@ -268,6 +272,7 @@ public final class DraftSyncEngine {
         modelContext: ModelContext,
         accounts: [Account],
         tokenStore: any TokenStore,
+        siteID: SiteID? = nil,
         stripGPSMetadata: Bool = false
     ) async -> [UUID: Result<URL, Error>] {
         let queuedRaw = DraftSyncState.queued.rawValue
@@ -276,7 +281,7 @@ public final class DraftSyncEngine {
             sortBy: [SortDescriptor(\.createdAt)]
         )
         let queuedDrafts = (try? modelContext.fetch(descriptor)) ?? []
-        let ids = queuedDrafts.map(\.id)
+        let ids = queuedDrafts.filter { siteID == nil || $0.siteID == siteID }.map(\.id)
 
         var results: [UUID: Result<URL, Error>] = [:]
         for id in ids {

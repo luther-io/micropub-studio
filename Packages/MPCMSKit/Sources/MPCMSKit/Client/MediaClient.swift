@@ -62,15 +62,16 @@ public struct MediaClient: Sendable {
             URLQueryItem(name: "limit", value: String(min(max(limit, 1), 100))),
             URLQueryItem(name: "offset", value: String(max(offset, 0))),
         ])
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             items.append(URLQueryItem(name: "mp-destination", value: dest))
         }
         components.queryItems = items
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else {
             throw MicropubError.invalidResponse("Could not construct media query URL")
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -102,7 +103,7 @@ public struct MediaClient: Sendable {
             fieldName: "file",
             filename: filename,
             contentType: contentType,
-            destination: destination ?? account.primaryDestinationUID
+            destination: account.requestDestination(destination)
         )
         defer { try? FileManager.default.removeItem(at: multipart.tempFileURL) }
 

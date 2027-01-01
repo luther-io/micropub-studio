@@ -54,6 +54,8 @@ public enum DraftSyncState: String, Codable, Sendable, CaseIterable {
 public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public let id: UUID
     public var accountID: UUID
+    public var destinationUID: String?
+    public var siteID: SiteID { SiteID(accountID: accountID, uid: destinationUID) }
     public var remoteURL: String?
     public var postType: PostType
     public var title: String
@@ -77,6 +79,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public init(
         id: UUID = UUID(),
         accountID: UUID,
+        destinationUID: String? = nil,
         remoteURL: String? = nil,
         postType: PostType = .note,
         title: String = "",
@@ -99,6 +102,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     ) {
         self.id = id
         self.accountID = accountID
+        self.destinationUID = destinationUID
         self.remoteURL = remoteURL
         self.postType = postType
         self.title = title
@@ -175,6 +179,8 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
 public final class LocalDraft {
     @Attribute(.unique) public var id: UUID
     public var accountID: UUID
+    public var destinationUID: String?
+    public var siteID: SiteID { SiteID(accountID: accountID, uid: destinationUID) }
     public var remoteURL: String?
     public var postTypeRaw: String
     public var title: String
@@ -198,6 +204,7 @@ public final class LocalDraft {
     public init(snapshot: DraftSnapshot) {
         self.id = snapshot.id
         self.accountID = snapshot.accountID
+        self.destinationUID = snapshot.destinationUID
         self.remoteURL = snapshot.remoteURL
         self.postTypeRaw = snapshot.postType.rawValue
         self.title = snapshot.title
@@ -263,6 +270,7 @@ public final class LocalDraft {
         DraftSnapshot(
             id: id,
             accountID: accountID,
+            destinationUID: destinationUID,
             remoteURL: remoteURL,
             postType: postType,
             title: title,
@@ -287,6 +295,7 @@ public final class LocalDraft {
 
     public func apply(snapshot: DraftSnapshot) {
         self.accountID = snapshot.accountID
+        self.destinationUID = snapshot.destinationUID
         self.remoteURL = snapshot.remoteURL
         self.postTypeRaw = snapshot.postType.rawValue
         self.title = snapshot.title

@@ -4,6 +4,7 @@ import SwiftUI
 struct MediaDetailView: View {
     @Environment(AppState.self) private var appState
 
+    let siteID: SiteID
     let asset: MediaAsset
     let onOpenComposer: (ComposerRoute) -> Void
 
@@ -52,7 +53,7 @@ struct MediaDetailView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle(asset.name)
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+        .navigationSubtitle(appState.accounts.account(for: siteID)?.siteLabel ?? "Site unavailable")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -70,11 +71,11 @@ struct MediaDetailView: View {
         .buttonBorderShape(.roundedRectangle(radius: 10))
         .fixedSize(horizontal: true, vertical: false)
 
-        if let accountID = appState.selectedAccount?.id, appState.selectedAccount?.canCreate == true {
+        if appState.accounts.account(for: siteID)?.canCreate == true {
             Button {
                 onOpenComposer(
                     .new(
-                        accountID: accountID,
+                        siteID: siteID,
                         initialType: asset.isVideo ? .video : .photo,
                         initialMediaURL: asset.url,
                         initialMediaIsVideo: asset.isVideo

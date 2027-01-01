@@ -28,8 +28,16 @@ public enum SecureRedirectPolicy {
             {
                 return nil
             }
-            if hadAuth, !IndieAuthDiscovery.hasSameOrigin(originalURL, targetURL) {
-                return nil
+            if hadAuth {
+                func destinations(_ url: URL) -> [URLQueryItem] {
+                    URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems?
+                        .filter { $0.name == "mp-destination" } ?? []
+                }
+                guard IndieAuthDiscovery.hasSameOrigin(originalURL, targetURL),
+                      destinations(originalURL) == destinations(targetURL) else { return nil }
+                if let method = originalRequest?.httpMethod, method != newRequest.httpMethod {
+                    return nil
+                }
             }
         } else if hadAuth {
             return nil

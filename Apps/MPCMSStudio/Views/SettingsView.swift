@@ -4,10 +4,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.modelContext) private var modelContext
     @Query private var allDrafts: [LocalDraft]
 
     @State private var reauthTarget: Account?
+    @State private var accessTarget: Account?
+    @State private var recoveryRoute: ComposerRoute?
     @State private var isPresentingAddSite = false
     @State private var accountPendingSignOut: Account?
 
@@ -26,11 +27,11 @@ struct SettingsView: View {
             #if os(macOS)
             TabView {
                 Form {
-                    sitesSection
+                    serversSection
                 }
                 .formStyle(.grouped)
                 .tabItem {
-                    Label("Sites", systemImage: "globe")
+                    Label("Servers", systemImage: "server.rack")
                 }
 
                 Form {
@@ -52,7 +53,12 @@ struct SettingsView: View {
             }
             #else
             Form {
-                sitesSection
+                NavigationLink {
+                    Form { serversSection }
+                        .navigationTitle("Servers")
+                } label: {
+                    Label("Servers", systemImage: "server.rack")
+                }
                 publishingSection
                 Section {
                     NavigationLink {
@@ -76,6 +82,12 @@ struct SettingsView: View {
         .sheet(isPresented: $isPresentingAddSite) {
             SignInView()
         }
+        .sheet(item: $recoveryRoute) { route in
+            ComposerView(route: route)
+                #if os(macOS)
+                .frame(minWidth: 700, minHeight: 540)
+                #endif
+        }
         .sheet(item: $reauthTarget) { account in
             SignInView(
                 initialURL: account.signInURL.absoluteString,
@@ -83,16 +95,28 @@ struct SettingsView: View {
             )
         }
         .confirmationDialog(
-            "Sign out of \(accountPendingSignOut?.siteName ?? "this site")?",
+            "Manage Site Access",
+            isPresented: Binding(get: { accessTarget != nil }, set: { if !$0 { accessTarget = nil } }),
+            titleVisibility: .visible,
+            presenting: accessTarget
+        ) { account in
+            Button("Choose Sites on Server") { reauthTarget = account }
+            Button("Refresh Sites") { Task { await appState.refreshConfig(for: account) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { account in
+            Text("Approve Sites on \(account.serverName) or refresh the current list. Existing drafts keep their original Site.")
+        }
+        .confirmationDialog(
+            "Disconnect \(accountPendingSignOut?.serverName ?? "this server")?",
             isPresented: Binding(
                 get: { accountPendingSignOut != nil },
                 set: { if !$0 { accountPendingSignOut = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("Sign Out", role: .destructive) {
+            Button("Disconnect Server", role: .destructive) {
                 if let account = accountPendingSignOut {
-                    Task { await appState.signOut(account: account, modelContext: modelContext) }
+                    Task { await appState.signOut(account: account) }
                 }
                 accountPendingSignOut = nil
             }
@@ -103,7 +127,7 @@ struct SettingsView: View {
             if let account = accountPendingSignOut {
                 let count = draftCount(for: account)
                 if count > 0 {
-                    Text("Your access token will be revoked and \(count) local or queued draft\(count == 1 ? "" : "s") for this site will be permanently deleted.")
+                    Text("\(count) local or queued draft\(count == 1 ? "" : "s") will stay on this device. They won’t sync through a new connection.")
                 } else {
                     Text("Your access token will be revoked and removed from Keychain.")
                 }
@@ -112,99 +136,75 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var sitesSection: some View {
-        Section("Connected Sites") {
-            if appState.accounts.isEmpty {
-                Text("No connected sites yet.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(appState.accounts) { account in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(account.siteName)
-                                .font(.headline)
-                            Spacer()
-                            if account.supportsVideo {
-                                Label("Video", systemImage: "video.fill")
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Color.green, in: Capsule())
-                                    .foregroundStyle(.white)
-                                    .accessibilityLabel("Supports video uploads")
-                            }
-                        }
-                        if let siteURL = account.siteURL {
-                            Text(siteURL.absoluteString)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("Sign-in: \(account.signInURL.absoluteString)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        if account.destinations.count > 1 {
-                            DisclosureGroup("Authorized Sites (\(account.destinations.count))") {
-                                ForEach(account.destinations) { site in
-                                    VStack(alignment: .leading) {
-                                        Text(site.name)
-                                        if let url = site.displayURL {
-                                            Text(url.absoluteString).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .font(.caption)
-                        }
-                        Text("Scopes: \(account.scopes.joined(separator: ", "))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-
-                        WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                            accountActionButtons(for: account)
-                        }
-                        .padding(.top, 4)
-                    }
-                    .padding(.vertical, 4)
+    private var serversSection: some View {
+        Section {
+            Button("Connect to Server", systemImage: "plus") { isPresentingAddSite = true }
+        } footer: {
+            Text("Aliases apply only on this device. Clear an alias to restore the current name.")
+        }
+        ForEach(appState.accounts) { account in
+            Section(account.serverName) {
+                LabeledContent("Server", value: account.serverHost)
+                LabeledContent("Sign-in", value: account.signInURL.absoluteString)
+                    .textSelection(.enabled)
+                LabeledContent("Server alias") {
+                    TextField("Server alias", text: Binding(
+                        get: { account.serverAlias ?? "" },
+                        set: { appState.setAlias($0, for: account.id) }
+                    ), prompt: Text(verbatim: account.serverHost))
+                    .labelsHidden()
                 }
+                if account.sites.isEmpty {
+                    Text(account.needsReauthorization ? "Re-authorization required" : "No Sites authorized")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(account.sites) { site in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: site.label).font(.headline)
+                        if let url = site.url {
+                            Text(verbatim: url.absoluteString).font(.caption).foregroundStyle(.secondary)
+                        }
+                        LabeledContent("Site alias") {
+                            TextField("Site alias", text: Binding(
+                                get: { account.siteAliases[site.id] ?? "" },
+                                set: { appState.setAlias($0, for: account.id, site: site.id) }
+                            ), prompt: Text(verbatim: site.name))
+                            .labelsHidden()
+                            .accessibilityLabel("Alias for \(site.name)")
+                        }
+                    }
+                }
+                Text("Scopes: \(account.scopes.joined(separator: ", "))")
+                    .font(.caption).foregroundStyle(.secondary)
+                WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    Button("Manage Site Access") { accessTarget = account }
+                    Button("Re-authorize") { reauthTarget = account }
+                    Button("Disconnect Server", role: .destructive) { accountPendingSignOut = account }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-
-            Button {
-                isPresentingAddSite = true
-            } label: {
-                Label("Connect Another Site…", systemImage: "plus")
+        }
+        let unavailable = allDrafts.filter { appState.accounts.account(for: $0.siteID) == nil }
+        if !unavailable.isEmpty {
+            Section {
+                DisclosureGroup("Drafts with unavailable Sites (\(unavailable.count))") {
+                    ForEach(unavailable) { draft in
+                        Button {
+                            recoveryRoute = .editDraft(draftID: draft.id)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: draft.toSnapshot().displayTitle)
+                                Text(verbatim: draft.destinationUID ?? "Unknown Site")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("You can open these drafts locally. They cannot sync until the original connection and Site are available.")
             }
         }
-    }
-
-    @ViewBuilder
-    private func accountActionButtons(for account: Account) -> some View {
-        Button("Refresh Config") {
-            Task { await appState.refreshConfig(for: account) }
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .controlSize(.small)
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-
-        Button("Re-authorize") {
-            reauthTarget = account
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .controlSize(.small)
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-
-        Button("Sign Out", role: .destructive) {
-            accountPendingSignOut = account
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .controlSize(.small)
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder

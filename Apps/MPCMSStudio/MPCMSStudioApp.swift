@@ -85,8 +85,8 @@ private struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Post") {
-                if let accountID = appState.selectedAccount?.id {
-                    openWindow(id: "composer", value: ComposerRoute.new(accountID: accountID))
+                if let siteID = appState.selectedSiteID {
+                    openWindow(id: "composer", value: ComposerRoute.new(siteID: siteID))
                 }
             }
             .keyboardShortcut("n", modifiers: .command)
@@ -127,10 +127,10 @@ private struct AppCommands: Commands {
             .disabled(appState.selectedAccount == nil)
 
             Button("Edit Selected Post") {
-                if let accountID = appState.selectedAccount?.id,
+                if let siteID = appState.selectedSiteID,
                    let post = editableSelectedPost
                 {
-                    openWindow(id: "composer", value: ComposerRoute.editPost(accountID: accountID, post: post))
+                    openWindow(id: "composer", value: ComposerRoute.editPost(siteID: siteID, post: post))
                 }
             }
             .keyboardShortcut("e", modifiers: .command)

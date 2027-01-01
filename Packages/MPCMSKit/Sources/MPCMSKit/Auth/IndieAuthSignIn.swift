@@ -113,11 +113,8 @@ public struct IndieAuthSignIn: Sendable {
             }
             config = MicropubConfig()
         }
-        // Existing drafts still refer to this connection by ID. A new Site needs its own connection.
-        if let previous = existing?.primaryDestinationUID, config.destinations.first?.uid != previous {
-            throw IndieAuthError.authorizationDenied(
-                "Choose the original Site to re-authorize it, or use Connect Another Site."
-            )
+        if existing?.requiresDestination == true && !config.specifiesDestinations {
+            throw IndieAuthError.authorizationDenied("Could not verify the authorized Sites.")
         }
         var account = Account(
             id: existing?.id ?? UUID(), siteName: address.host ?? "Site",
@@ -127,6 +124,8 @@ public struct IndieAuthSignIn: Sendable {
             scopes: token.parsedScopes.isEmpty ? (direct ? ["create"] : ["read"]) : token.parsedScopes
         )
         account.applyConfig(config)
+        account.serverAlias = existing?.serverAlias
+        account.siteAliases = existing?.siteAliases ?? [:]
         try Task.checkCancellation()
         try tokens.saveToken(token.accessToken, forAccountID: account.id)
         return account

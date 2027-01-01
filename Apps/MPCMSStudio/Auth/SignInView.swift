@@ -41,7 +41,7 @@ struct SignInView: View {
         VStack(spacing: 0) {
             if isPresentedModally {
                 HStack {
-                    Text(reauthorizingAccountID == nil ? "Connect Site" : "Re-authorize Site")
+                    Text(reauthorizingAccountID == nil ? "Connect to Server" : "Re-authorize Server")
                         .font(StudioTheme.friendlyHeadline)
                     Spacer()
                     Button("Cancel") { dismiss() }
@@ -60,7 +60,7 @@ struct SignInView: View {
         #else
         NavigationStack {
             signInFormScroll
-                .navigationTitle(reauthorizingAccountID == nil ? "Connect Site" : "Re-authorize Site")
+                .navigationTitle(reauthorizingAccountID == nil ? "Connect to Server" : "Re-authorize Server")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if isPresentedModally {
@@ -291,9 +291,9 @@ struct SignInView: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(reauthorizingAccountID == nil ? "Connect a Site" : "Re-authorize Site")
+                Text(reauthorizingAccountID == nil ? "Connect to Server" : "Re-authorize Server")
                     .font(StudioTheme.friendlyTitle)
-                Text(verbatim: "Sign in with IndieAuth or Micro.blog to compose, edit, and publish.")
+                Text(verbatim: "Studio adds every Site you approve on this server.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

@@ -34,7 +34,7 @@ struct ReadLaterListView: View {
 
         VStack(spacing: 0) {
             #if os(iOS)
-            SiteQuickSwitcherBar()
+            SiteSwitcherView()
             #endif
 
             if appState.isLoadingReadLater && appState.hasLoadedReadLater {
@@ -140,18 +140,18 @@ struct ReadLaterListView: View {
                             #if os(macOS)
                             .simultaneousGesture(
                                 TapGesture(count: 2).onEnded {
-                                    if let accountID = appState.selectedAccount?.id,
+                                    if let siteID = appState.selectedSiteID,
                                        appState.selectedAccount?.canUpdate == true
                                     {
-                                        onOpenComposer(.editPost(accountID: accountID, post: bookmark))
+                                        onOpenComposer(.editPost(siteID: siteID, post: bookmark))
                                     }
                                 }
                             )
                             #endif
                             .contextMenu {
-                                if account?.canUpdate == true, let accountID = account?.id {
+                                if account?.canUpdate == true, let siteID = appState.selectedSiteID {
                                     Button {
-                                        onOpenComposer(.editPost(accountID: accountID, post: bookmark))
+                                        onOpenComposer(.editPost(siteID: siteID, post: bookmark))
                                     } label: {
                                         Label("Edit Bookmark", systemImage: "pencil")
                                     }
@@ -178,9 +178,9 @@ struct ReadLaterListView: View {
                                         Label("Delete", systemImage: "trash")
                                     }
                                 }
-                                if account?.canUpdate == true, let accountID = account?.id {
+                                if account?.canUpdate == true, let siteID = appState.selectedSiteID {
                                     Button {
-                                        onOpenComposer(.editPost(accountID: accountID, post: bookmark))
+                                        onOpenComposer(.editPost(siteID: siteID, post: bookmark))
                                     } label: {
                                         Label("Edit", systemImage: "pencil")
                                     }
@@ -197,10 +197,7 @@ struct ReadLaterListView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle("Read Later")
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
-        .toolbarTitleMenu {
-            SiteTitleMenuContent()
-        }
+        .navigationSubtitle(appState.selectedAccount?.siteLabel ?? "")
         .searchable(text: $searchText, prompt: "Search saved bookmarks…")
         .refreshable {
             await appState.refreshReadLater()
@@ -227,7 +224,9 @@ struct ReadLaterListView: View {
             }
         }
         .sheet(isPresented: $isPresentingSaveSheet) {
-            SaveReadLaterSheet()
+            if let siteID = appState.selectedSiteID {
+                SaveReadLaterSheet(siteID: siteID)
+            }
         }
         .confirmationDialog(
             "Delete saved bookmark?",
@@ -239,10 +238,12 @@ struct ReadLaterListView: View {
         ) {
             Button("Delete Bookmark", role: .destructive) {
                 if let target = bookmarkPendingDelete {
-                    Task {
+                    Task { [siteID = appState.selectedSiteID] in
+                        guard let siteID else { return }
                         do {
-                            try await appState.deleteReadLaterBookmark(target)
+                            try await appState.deleteReadLaterBookmark(siteID: siteID, target)
                         } catch {
+                            guard siteID == appState.selectedSiteID else { return }
                             appState.readLaterError = error.localizedDescription
                         }
                     }
@@ -257,7 +258,7 @@ struct ReadLaterListView: View {
                 Text("“\(target.displayTitle)” will be removed from Read Later. You can undo right after deleting.")
             }
         }
-        .task(id: appState.selectedAccountID) {
+        .task(id: appState.session.id) {
             await appState.refreshReadLater()
         }
     }
@@ -336,6 +337,7 @@ private struct ReadLaterRowView: View {
 struct ReadLaterDetailView: View {
     @Environment(AppState.self) private var appState
 
+    let siteID: SiteID
     let bookmark: MicropubPost
     let onOpenComposer: (ComposerRoute) -> Void
 
@@ -355,7 +357,7 @@ struct ReadLaterDetailView: View {
     @FocusState private var isTitleFieldFocused: Bool
 
     private var account: Account? {
-        appState.selectedAccount
+        appState.accounts.account(for: siteID)
     }
 
     private var isBusy: Bool {
@@ -374,15 +376,15 @@ struct ReadLaterDetailView: View {
 
     private var shareNoteBinding: Binding<String> {
         Binding(
-            get: { appState.readLaterShareNotes[bookmark.url] ?? bookmark.content },
-            set: { appState.readLaterShareNotes[bookmark.url] = $0 }
+            get: { appState.readLaterShareNotes[siteID]?[bookmark.url] ?? bookmark.content },
+            set: { appState.readLaterShareNotes[siteID, default: [:]][bookmark.url] = $0 }
         )
     }
 
     private var replyDraftBinding: Binding<String> {
         Binding(
-            get: { appState.readLaterReplyDrafts[bookmark.url] ?? "" },
-            set: { appState.readLaterReplyDrafts[bookmark.url] = $0 }
+            get: { appState.readLaterReplyDrafts[siteID]?[bookmark.url] ?? "" },
+            set: { appState.readLaterReplyDrafts[siteID, default: [:]][bookmark.url] = $0 }
         )
     }
 
@@ -436,15 +438,15 @@ struct ReadLaterDetailView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle("Saved Link")
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+        .navigationSubtitle(appState.selectedAccount?.siteLabel ?? "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if account?.canUpdate == true, let accountID = account?.id {
+            if account?.canUpdate == true {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        onOpenComposer(.editPost(accountID: accountID, post: bookmark))
+                        onOpenComposer(.editPost(siteID: siteID, post: bookmark))
                     } label: {
                         Label("Edit", systemImage: "pencil")
                     }
@@ -772,7 +774,7 @@ struct ReadLaterDetailView: View {
                             .foregroundStyle(.orange)
                             Spacer(minLength: 8)
                             Button("Clear Note") {
-                                appState.readLaterShareNotes[bookmark.url] = ""
+                                shareNoteBinding.wrappedValue = ""
                             }
                             .buttonStyle(.borderless)
                             .font(.caption.weight(.semibold))
@@ -788,7 +790,7 @@ struct ReadLaterDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                             Button("Clear Note") {
-                                appState.readLaterShareNotes[bookmark.url] = ""
+                                shareNoteBinding.wrappedValue = ""
                             }
                             .buttonStyle(.borderless)
                             .font(.caption.weight(.semibold))
@@ -1020,7 +1022,7 @@ struct ReadLaterDetailView: View {
         Task {
             defer { isSavingTitle = false }
             do {
-                _ = try await appState.updateReadLaterBookmarkTitle(bookmark, newTitle: nextTitle)
+                _ = try await appState.updateReadLaterBookmarkTitle(siteID: siteID, bookmark, newTitle: nextTitle)
                 resetInlineTitleState()
             } catch {
                 titleSaveError = error.localizedDescription
@@ -1044,7 +1046,7 @@ struct ReadLaterDetailView: View {
         Task {
             defer { isSharing = false }
             do {
-                try await appState.shareReadLaterBookmark(bookmark, note: note, title: pendingTitle)
+                try await appState.shareReadLaterBookmark(siteID: siteID, bookmark, note: note, title: pendingTitle)
             } catch {
                 actionError = error.localizedDescription
             }
@@ -1059,7 +1061,7 @@ struct ReadLaterDetailView: View {
         Task {
             defer { isReplying = false }
             do {
-                try await appState.replyToReadLaterBookmark(bookmark, replyText: replyText)
+                try await appState.replyToReadLaterBookmark(siteID: siteID, bookmark, replyText: replyText)
             } catch {
                 actionError = error.localizedDescription
             }
@@ -1073,7 +1075,7 @@ struct ReadLaterDetailView: View {
         Task {
             defer { isDeleting = false }
             do {
-                try await appState.deleteReadLaterBookmark(bookmark)
+                try await appState.deleteReadLaterBookmark(siteID: siteID, bookmark)
             } catch {
                 actionError = error.localizedDescription
             }
@@ -1082,6 +1084,7 @@ struct ReadLaterDetailView: View {
 }
 
 struct SaveReadLaterSheet: View {
+    let siteID: SiteID
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
@@ -1093,7 +1096,7 @@ struct SaveReadLaterSheet: View {
     @State private var errorMessage: String?
 
     private var account: Account? {
-        appState.selectedAccount
+        appState.accounts.account(for: siteID)
     }
 
     private var supportsPrivate: Bool {
@@ -1145,6 +1148,9 @@ struct SaveReadLaterSheet: View {
 
     private var formBody: some View {
         Form {
+            if let account {
+                LabeledContent("Site", value: account.siteLabel)
+            }
             if !supportsPrivate {
                 Section {
                     Label(
@@ -1291,7 +1297,7 @@ struct SaveReadLaterSheet: View {
         Task {
             defer { isSaving = false }
             do {
-                _ = try await appState.saveToReadLater(rawURL: urlText, title: titleText)
+                _ = try await appState.saveToReadLater(siteID: siteID, rawURL: urlText, title: titleText)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

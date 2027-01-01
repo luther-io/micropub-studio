@@ -5,6 +5,7 @@ struct PostDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.openURL) private var openURL
 
+    let siteID: SiteID
     let post: MicropubPost
     let onOpenComposer: (ComposerRoute) -> Void
 
@@ -119,7 +120,7 @@ struct PostDetailView: View {
             inlineEditError = nil
         }
         .navigationTitle(post.type.detailedName)
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+        .navigationSubtitle(appState.accounts.account(for: siteID)?.siteLabel ?? "Site unavailable")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -127,9 +128,7 @@ struct PostDetailView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if appState.selectedAccount?.canUpdate == true {
                     Button {
-                        if let accountID = appState.selectedAccount?.id {
-                            onOpenComposer(.editPost(accountID: accountID, post: post))
-                        }
+                        onOpenComposer(.editPost(siteID: siteID, post: post))
                     } label: {
                         Label("Edit", systemImage: "pencil")
                     }
@@ -168,7 +167,7 @@ struct PostDetailView: View {
             titleVisibility: .visible
         ) {
             Button("Delete", role: .destructive) {
-                Task { await appState.deletePost(post, accountID: appState.selectedAccount?.id) }
+                Task { await appState.deletePost(post, siteID: siteID) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -203,7 +202,7 @@ struct PostDetailView: View {
             }
 
             WrappingFlowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
-                if let siteName = appState.selectedAccount?.siteName {
+                if let siteName = appState.accounts.account(for: siteID)?.siteLabel {
                     Text(verbatim: siteName)
                         .fontWeight(.medium)
                     Text("·")
@@ -507,7 +506,7 @@ struct PostDetailView: View {
         Task {
             defer { isSavingCaption = false }
             do {
-                _ = try await appState.updatePostCaption(post: post, newContent: nextContent)
+                _ = try await appState.updatePostCaption(siteID: siteID, post: post, newContent: nextContent)
                 isEditingCaption = false
             } catch {
                 inlineEditError = error.localizedDescription
@@ -530,7 +529,7 @@ struct PostDetailView: View {
         Task {
             defer { isSavingPhotoAlt = false }
             do {
-                _ = try await appState.updatePhotoAltText(post: post, photoIndex: originalIndex, newAlt: nextAlt)
+                _ = try await appState.updatePhotoAltText(siteID: siteID, post: post, photoIndex: originalIndex, newAlt: nextAlt)
                 editingPhotoIndex = nil
             } catch {
                 inlineEditError = error.localizedDescription
