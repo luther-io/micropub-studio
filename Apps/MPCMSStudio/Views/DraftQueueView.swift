@@ -12,8 +12,8 @@ struct DraftQueueView: View {
     @State private var draftPendingDelete: LocalDraft?
 
     private var accountDrafts: [LocalDraft] {
-        guard let accountID = appState.selectedAccount?.id else { return allDrafts }
-        return allDrafts.filter { $0.accountID == accountID }
+        guard let siteID = appState.selectedSiteID else { return [] }
+        return allDrafts.filter { $0.siteID == siteID }
     }
 
     private var queuedOrFailedDrafts: [LocalDraft] {
@@ -29,7 +29,7 @@ struct DraftQueueView: View {
 
         VStack(spacing: 0) {
             #if os(iOS)
-            SiteQuickSwitcherBar()
+            SiteSwitcherView()
             #endif
 
             List(selection: $state.selectedDraftID) {
@@ -74,9 +74,9 @@ struct DraftQueueView: View {
                     } description: {
                         Text("Drafts saved locally, offline posts, and items queued from the Share Extension appear here.")
                     } actions: {
-                        if let accountID = appState.selectedAccount?.id {
+                        if let siteID = appState.selectedSiteID {
                             Button("New Post") {
-                                onOpenComposer(.new(accountID: accountID))
+                                onOpenComposer(.new(siteID: siteID))
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -86,15 +86,12 @@ struct DraftQueueView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle("Drafts & Queue")
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
-        .toolbarTitleMenu {
-            SiteTitleMenuContent()
-        }
+        .navigationSubtitle(appState.selectedAccount?.siteLabel ?? "")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    if let accountID = appState.selectedAccount?.id {
-                        onOpenComposer(.new(accountID: accountID))
+                    if let siteID = appState.selectedSiteID {
+                        onOpenComposer(.new(siteID: siteID))
                     }
                 } label: {
                     Label("New Post", systemImage: "square.and.pencil")
@@ -262,6 +259,7 @@ struct DraftQueueView: View {
     }
 
     private func syncAll() async {
+        guard let siteID = appState.selectedSiteID else { return }
         for draft in queuedOrFailedDrafts where draft.syncState == .failed {
             draft.syncState = .queued
         }
@@ -270,8 +268,10 @@ struct DraftQueueView: View {
             modelContext: modelContext,
             accounts: appState.accounts,
             tokenStore: appState.tokenStore,
+            siteID: siteID,
             stripGPSMetadata: !appState.includeGPSLocation
         )
+        guard appState.selectedSiteID == siteID else { return }
         let succeeded = results.values.filter { if case .success = $0 { true } else { false } }.count
         let failed = results.count - succeeded
         if succeeded > 0 {
@@ -305,7 +305,7 @@ struct DraftDetailView: View {
     @State private var confirmDelete = false
 
     private var draft: LocalDraft? {
-        allDrafts.first(where: { $0.id == draftID })
+        allDrafts.first(where: { $0.id == draftID && $0.siteID == appState.selectedSiteID })
     }
 
     var body: some View {
@@ -393,7 +393,7 @@ struct DraftDetailView: View {
             }
             .background(StudioTheme.canvas)
             .navigationTitle(snapshot.displayTitle)
-            .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
+            .navigationSubtitle(appState.accounts.account(for: snapshot.siteID)?.siteLabel ?? "Site unavailable")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

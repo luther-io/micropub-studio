@@ -29,6 +29,10 @@ public enum EditorLayoutPreference: String, CaseIterable, Codable, Sendable, Ide
 public struct StoredAppSettings: Sendable, Codable, Equatable {
     public var accounts: [Account]
     public var selectedAccountID: UUID?
+    public var selectedDestinationUID: String?
+    public var selectedSiteID: SiteID? {
+        accounts.selection(restoring: selectedAccountID.map { SiteID(accountID: $0, uid: selectedDestinationUID) })
+    }
     public var indieAuthConfig: IndieAuthClientConfig
     public var defaultPostStatus: PostStatus
     public var defaultPostType: PostType
@@ -40,6 +44,7 @@ public struct StoredAppSettings: Sendable, Codable, Equatable {
     public init(
         accounts: [Account] = [],
         selectedAccountID: UUID? = nil,
+        selectedDestinationUID: String? = nil,
         indieAuthConfig: IndieAuthClientConfig = IndieAuthClientConfig(),
         defaultPostStatus: PostStatus = .published,
         defaultPostType: PostType = .note,
@@ -50,6 +55,7 @@ public struct StoredAppSettings: Sendable, Codable, Equatable {
     ) {
         self.accounts = accounts
         self.selectedAccountID = selectedAccountID
+        self.selectedDestinationUID = selectedDestinationUID
         self.indieAuthConfig = indieAuthConfig
         self.defaultPostStatus = defaultPostStatus
         self.defaultPostType = defaultPostType
@@ -63,6 +69,7 @@ public struct StoredAppSettings: Sendable, Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.accounts = try c.decodeIfPresent([Account].self, forKey: .accounts) ?? []
         self.selectedAccountID = try c.decodeIfPresent(UUID.self, forKey: .selectedAccountID)
+        self.selectedDestinationUID = try c.decodeIfPresent(String.self, forKey: .selectedDestinationUID)
         self.indieAuthConfig = try c.decodeIfPresent(IndieAuthClientConfig.self, forKey: .indieAuthConfig) ?? IndieAuthClientConfig()
         self.defaultPostStatus = try c.decodeIfPresent(PostStatus.self, forKey: .defaultPostStatus) ?? .published
         self.defaultPostType = try c.decodeIfPresent(PostType.self, forKey: .defaultPostType) ?? .note

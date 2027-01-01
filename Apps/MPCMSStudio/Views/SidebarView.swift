@@ -9,8 +9,8 @@ struct SidebarView: View {
     let onOpenComposer: (ComposerRoute) -> Void
 
     private var activeAccountDrafts: [LocalDraft] {
-        guard let accountID = appState.selectedAccount?.id else { return localDrafts }
-        return localDrafts.filter { $0.accountID == accountID }
+        guard let siteID = appState.selectedSiteID else { return [] }
+        return localDrafts.filter { $0.siteID == siteID }
     }
 
     private var hasFailedDrafts: Bool {
@@ -24,71 +24,11 @@ struct SidebarView: View {
         )
 
         List(selection: selectionBinding) {
+            #if os(macOS)
             Section("Site") {
-                if let current = appState.selectedAccount {
-                    Menu {
-                        ForEach(appState.accounts) { account in
-                            Button {
-                                appState.selectAccount(account)
-                            } label: {
-                                Label(account.siteName, systemImage: account.id == current.id ? "checkmark" : "globe")
-                            }
-                        }
-                        Divider()
-                        Button {
-                            appState.isPresentingSignIn = true
-                        } label: {
-                            Label("Connect Another Site…", systemImage: "plus")
-                        }
-                    } label: {
-                        let host = current.siteURL?.host ?? current.signInURL.host ?? current.siteName
-                        let showsStatus = host.caseInsensitiveCompare(current.siteName) == .orderedSame
-                        let subtitle = showsStatus
-                            ? (current.isReadOnly ? "Read-only" : "Connected")
-                            : host
-                        HStack(spacing: 10) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(current.isMicroBlog ? StudioTheme.microBlogGradient : StudioTheme.brandGradient)
-                                    .frame(width: 28, height: 28)
-                                Image(systemName: current.isMicroBlog ? "bubble.left.and.text.bubble.right.fill" : "globe")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .accessibilityHidden(true)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(current.siteName)
-                                    .font(StudioTheme.friendlyHeadline)
-                                    .lineLimit(1)
-                                HStack(spacing: 5) {
-                                    if showsStatus {
-                                        Circle()
-                                            .fill(current.isReadOnly ? StudioTheme.amber : Color("TypeReply"))
-                                            .frame(width: 6, height: 6)
-                                            .accessibilityHidden(true)
-                                    }
-                                    Text(verbatim: subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Switch site, current: \(current.siteName)")
-                    .accessibilityHint("Choose another connected site or connect a new site")
-                    .help("Switch connected site")
-                }
+                SiteSwitcherView()
             }
+            #endif
 
             Section("Workspace") {
                 ForEach(SidebarSection.allCases) { section in

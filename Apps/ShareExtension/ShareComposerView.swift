@@ -19,7 +19,7 @@ struct ShareComposerView: View {
     let onCancel: () -> Void
 
     @State private var accounts: [Account] = []
-    @State private var selectedAccountID: UUID?
+    @State private var selectedSiteID: SiteID?
     @State private var includeGPSLocation: Bool = true
     @State private var postType: PostType = .note
     @State private var deliveryMode: DeliveryMode = .publishNow
@@ -48,10 +48,7 @@ struct ShareComposerView: View {
     }
 
     private var selectedAccount: Account? {
-        if let selectedAccountID, let match = accounts.first(where: { $0.id == selectedAccountID }) {
-            return match
-        }
-        return accounts.first
+        accounts.account(for: selectedSiteID)
     }
 
     private var availableDeliveryModes: [DeliveryMode] {
@@ -89,15 +86,15 @@ struct ShareComposerView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if accounts.isEmpty {
+                if accounts.flatMap(\.sites).isEmpty {
                     ContentUnavailableView(
                         "No Connected Sites",
                         systemImage: "person.crop.circle.badge.exclamationmark",
-                        description: Text("Open Micropub Studio and sign in with IndieAuth to share posts from other apps.")
+                        description: Text("Connect to Server or manage Site access in Micropub Studio → Settings → Servers.")
                     )
                     .padding()
                 } else {
-                    composerForm
+                    composerForm.disabled(isSubmitting)
                 }
             }
             .navigationTitle("Share to Micropub Studio")
@@ -158,14 +155,15 @@ struct ShareComposerView: View {
             }
 
             Section {
-                if accounts.count > 1 {
-                    Picker("Site", selection: $selectedAccountID) {
-                        ForEach(accounts) { account in
-                            Text(account.siteName).tag(Optional(account.id))
-                        }
+                if accounts.flatMap(\.sites).count > 1 || selectedAccount == nil {
+                    Menu {
+                        SiteMenuContent(accounts: accounts, selected: selectedSiteID) { selectedSiteID = $0 }
+                    } label: {
+                        Label(selectedAccount?.siteLabel ?? "Choose a Site", systemImage: "globe")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 } else if let account = selectedAccount {
-                    LabeledContent("Site", value: account.siteName)
+                    LabeledContent("Site", value: account.siteLabel)
                 }
 
                 Picker("Post Type", selection: $postType) {
@@ -184,7 +182,7 @@ struct ShareComposerView: View {
             if deliveryMode == .readLater, selectedAccount?.supportsPrivateVisibility != true {
                 Section {
                     Label(
-                        "This site does not advertise private visibility in q=config. Saving to Read Later is disabled so this link won't be published publicly. Open Micropub Studio → Settings → Refresh Config if your server was recently updated.",
+                        "This Site does not advertise private visibility. Refresh Sites in Micropub Studio → Settings → Servers → Manage Site Access if your server was recently updated.",
                         systemImage: "lock.slash"
                     )
                     .font(.caption)
@@ -353,7 +351,7 @@ struct ShareComposerView: View {
 
         let settings = storage.loadSettings()
         accounts = settings.accounts
-        selectedAccountID = settings.selectedAccountID ?? settings.accounts.first?.id
+        selectedSiteID = settings.selectedSiteID
         includeGPSLocation = settings.includeGPSLocation
         deliveryMode = settings.defaultPostStatus == .draft ? .serverDraft : .publishNow
 
@@ -390,7 +388,14 @@ struct ShareComposerView: View {
     }
 
     private func submit() {
-        guard let account = selectedAccount, !isSubmitting else { return }
+        guard let selectedSiteID, !isSubmitting else { return }
+        let current = storage.loadSettings().accounts
+        guard let account = current.account(for: selectedSiteID), account == selectedAccount else {
+            accounts = current
+            self.selectedSiteID = nil
+            errorMessage = "Site access or settings changed. Confirm the destination before sharing."
+            return
+        }
         titleLookup.cancel()
         errorMessage = nil
 
@@ -435,6 +440,7 @@ struct ShareComposerView: View {
                         let privateSnapshot = DraftSnapshot(
                             id: initialPayload.draftID,
                             accountID: account.id,
+                            destinationUID: selectedSiteID.uid,
                             postType: .bookmark,
                             title: title,
                             bookmarkOf: url.absoluteString,
@@ -474,6 +480,7 @@ struct ShareComposerView: View {
         let snapshot = DraftSnapshot(
             id: initialPayload.draftID,
             accountID: account.id,
+            destinationUID: selectedSiteID.uid,
             postType: postType,
             title: title,
             content: commentary,
@@ -512,7 +519,7 @@ struct ShareComposerView: View {
                 _ = try await engine.syncDraft(
                     id: snapshot.id,
                     modelContext: context,
-                    accounts: accounts,
+                    accounts: current,
                     tokenStore: tokenStore,
                     stripGPSMetadata: !includeGPSLocation,
                     onUploadProgress: { progress in

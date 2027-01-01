@@ -12,7 +12,7 @@ struct PostsListView: View {
 
         VStack(spacing: 0) {
             #if os(iOS)
-            SiteQuickSwitcherBar()
+            SiteSwitcherView()
             #endif
 
             if let account = appState.selectedAccount, account.isReadOnly {
@@ -56,10 +56,10 @@ struct PostsListView: View {
                     #if os(macOS)
                     .simultaneousGesture(
                         TapGesture(count: 2).onEnded {
-                            if let accountID = appState.selectedAccount?.id,
+                            if let siteID = appState.selectedSiteID,
                                appState.selectedAccount?.canUpdate == true
                             {
-                                onOpenComposer(.editPost(accountID: accountID, post: post))
+                                onOpenComposer(.editPost(siteID: siteID, post: post))
                             }
                         }
                     )
@@ -70,15 +70,17 @@ struct PostsListView: View {
                     .swipeActions(edge: .trailing) {
                         if appState.selectedAccount?.canDelete == true {
                             Button(role: .destructive) {
-                                Task { await appState.deletePost(post, accountID: appState.selectedAccount?.id) }
+                                Task { [siteID = appState.selectedSiteID] in
+                                    if let siteID { await appState.deletePost(post, siteID: siteID) }
+                                }
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
                         }
                         if appState.selectedAccount?.canUpdate == true {
                             Button {
-                                if let accountID = appState.selectedAccount?.id {
-                                    onOpenComposer(.editPost(accountID: accountID, post: post))
+                                if let siteID = appState.selectedSiteID {
+                                    onOpenComposer(.editPost(siteID: siteID, post: post))
                                 }
                             } label: {
                                 Label("Edit", systemImage: "pencil")
@@ -128,15 +130,12 @@ struct PostsListView: View {
         }
         .background(StudioTheme.canvas)
         .navigationTitle("Posts")
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
-        .toolbarTitleMenu {
-            SiteTitleMenuContent()
-        }
+        .navigationSubtitle(appState.selectedAccount?.siteLabel ?? "")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    if let accountID = appState.selectedAccount?.id {
-                        onOpenComposer(.new(accountID: accountID))
+                    if let siteID = appState.selectedSiteID {
+                        onOpenComposer(.new(siteID: siteID))
                     }
                 } label: {
                     Label("New Post", systemImage: "square.and.pencil")
@@ -200,11 +199,11 @@ struct PostsListView: View {
                 Text("Tap New Post to publish your first entry.")
                 #endif
             } actions: {
-                if let accountID = appState.selectedAccount?.id,
+                if let siteID = appState.selectedSiteID,
                    appState.selectedAccount?.canCreate == true
                 {
                     Button("New Post") {
-                        onOpenComposer(.new(accountID: accountID))
+                        onOpenComposer(.new(siteID: siteID))
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -267,8 +266,8 @@ struct PostsListView: View {
     private func postActions(for post: MicropubPost) -> some View {
         if appState.selectedAccount?.canUpdate == true {
             Button {
-                if let accountID = appState.selectedAccount?.id {
-                    onOpenComposer(.editPost(accountID: accountID, post: post))
+                if let siteID = appState.selectedSiteID {
+                    onOpenComposer(.editPost(siteID: siteID, post: post))
                 }
             } label: {
                 Label("Edit Post", systemImage: "pencil")
@@ -289,7 +288,9 @@ struct PostsListView: View {
         if appState.selectedAccount?.canDelete == true {
             Divider()
             Button(role: .destructive) {
-                Task { await appState.deletePost(post, accountID: appState.selectedAccount?.id) }
+                Task { [siteID = appState.selectedSiteID] in
+                    if let siteID { await appState.deletePost(post, siteID: siteID) }
+                }
             } label: {
                 Label("Delete Post", systemImage: "trash")
             }

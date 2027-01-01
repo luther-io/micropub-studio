@@ -50,7 +50,7 @@ struct MediaLibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             #if os(iOS)
-            SiteQuickSwitcherBar()
+            SiteSwitcherView()
             #endif
 
             if !appState.mediaAssets.isEmpty {
@@ -177,10 +177,7 @@ struct MediaLibraryView: View {
             }
         }
         .navigationTitle("Media Library")
-        .navigationSubtitle(appState.selectedAccount?.siteName ?? "")
-        .toolbarTitleMenu {
-            SiteTitleMenuContent()
-        }
+        .navigationSubtitle(appState.selectedAccount?.siteLabel ?? "")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if appState.selectedAccount?.canUploadMedia == true {
@@ -241,26 +238,26 @@ struct MediaLibraryView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                Task { await uploadFileURLs(urls) }
+                Task { [siteID = appState.selectedSiteID] in await uploadFileURLs(urls, siteID: siteID) }
             case .failure(let error):
                 appState.presentError(error)
             }
         }
         .onChange(of: selectedPickerItems) { _, items in
             guard !items.isEmpty else { return }
-            Task {
-                await uploadPickedItems(items)
+            Task { [siteID = appState.selectedSiteID] in
+                await uploadPickedItems(items, siteID: siteID)
                 selectedPickerItems = []
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard appState.selectedAccount?.canUploadMedia == true else { return false }
-            Task { await uploadFileURLs(urls) }
+            Task { [siteID = appState.selectedSiteID] in await uploadFileURLs(urls, siteID: siteID) }
             return !urls.isEmpty
         } isTargeted: { targeted in
             isDropTargeted = targeted && appState.selectedAccount?.canUploadMedia == true
         }
-        .task(id: appState.selectedAccountID) {
+        .task(id: appState.session.id) {
             if appState.mediaAssets.isEmpty {
                 await appState.refreshMedia()
             }
@@ -271,9 +268,9 @@ struct MediaLibraryView: View {
     private func tileContainer(for asset: MediaAsset) -> some View {
         let isSelected = appState.selectedMediaAsset?.id == asset.id
         let postCount = appState.associatedPosts(for: asset).count
-        if isCompactWidth {
+        if isCompactWidth, let siteID = appState.selectedSiteID {
             NavigationLink {
-                MediaDetailView(asset: asset, onOpenComposer: onOpenComposer)
+                MediaDetailView(siteID: siteID, asset: asset, onOpenComposer: onOpenComposer)
             } label: {
                 MediaTileView(asset: asset, isSelected: false, associatedPostCount: postCount)
             }
@@ -295,11 +292,11 @@ struct MediaLibraryView: View {
         } label: {
             Label("Copy URL", systemImage: "link")
         }
-        if let accountID = appState.selectedAccount?.id, appState.selectedAccount?.canCreate == true {
+        if let siteID = appState.selectedSiteID, appState.selectedAccount?.canCreate == true {
             Button {
                 onOpenComposer(
                     .new(
-                        accountID: accountID,
+                        siteID: siteID,
                         initialType: asset.isVideo ? .video : .photo,
                         initialMediaURL: asset.url,
                         initialMediaIsVideo: asset.isVideo
@@ -311,7 +308,8 @@ struct MediaLibraryView: View {
         }
     }
 
-    private func uploadPickedItems(_ items: [PhotosPickerItem]) async {
+    private func uploadPickedItems(_ items: [PhotosPickerItem], siteID: SiteID?) async {
+        guard let siteID else { return }
         var uploadedCount = 0
         for item in items {
             let isMovie = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
@@ -319,13 +317,14 @@ struct MediaLibraryView: View {
                 if isMovie {
                     if let video = try await item.loadTransferable(type: PickedVideoFile.self) {
                         defer { try? FileManager.default.removeItem(at: video.url) }
-                        _ = try await appState.uploadVideoFile(at: video.url, refreshAfter: false)
+                        _ = try await appState.uploadVideoFile(siteID: siteID, at: video.url, refreshAfter: false)
                         uploadedCount += 1
                     }
                 } else if let data = try await item.loadTransferable(type: Data.self) {
                     let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
                     let shortID = UUID().uuidString.prefix(8).lowercased()
                     _ = try await appState.uploadImageData(
+                        siteID: siteID,
                         data,
                         filename: "upload-\(shortID).\(ext)",
                         refreshAfter: false
@@ -333,16 +332,18 @@ struct MediaLibraryView: View {
                     uploadedCount += 1
                 }
             } catch {
+                guard appState.selectedSiteID == siteID else { return }
                 appState.presentError(error)
             }
         }
-        if uploadedCount > 0 {
+        if uploadedCount > 0, appState.selectedSiteID == siteID {
             await appState.refreshMedia()
             appState.showInfoToast("Uploaded \(uploadedCount) file\(uploadedCount == 1 ? "" : "s")")
         }
     }
 
-    private func uploadFileURLs(_ urls: [URL]) async {
+    private func uploadFileURLs(_ urls: [URL], siteID: SiteID?) async {
+        guard let siteID else { return }
         var uploadedCount = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -351,6 +352,7 @@ struct MediaLibraryView: View {
                 let type = UTType(filenameExtension: url.pathExtension)
                 if type?.conforms(to: .movie) == true {
                     _ = try await appState.uploadVideoFile(
+                        siteID: siteID,
                         at: url,
                         filename: url.lastPathComponent,
                         refreshAfter: false
@@ -360,6 +362,7 @@ struct MediaLibraryView: View {
                     try MediaTranscoder.validateInputImageFileSize(at: url)
                     let data = try Data(contentsOf: url)
                     _ = try await appState.uploadImageData(
+                        siteID: siteID,
                         data,
                         filename: url.lastPathComponent,
                         refreshAfter: false
@@ -367,10 +370,11 @@ struct MediaLibraryView: View {
                     uploadedCount += 1
                 }
             } catch {
+                guard appState.selectedSiteID == siteID else { return }
                 appState.presentError(error)
             }
         }
-        if uploadedCount > 0 {
+        if uploadedCount > 0, appState.selectedSiteID == siteID {
             await appState.refreshMedia()
             appState.showInfoToast("Uploaded \(uploadedCount) file\(uploadedCount == 1 ? "" : "s")")
         }

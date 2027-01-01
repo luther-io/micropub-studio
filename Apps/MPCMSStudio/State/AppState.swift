@@ -8,6 +8,15 @@ import UIKit
 import AppKit
 #endif
 
+private extension MicropubError {
+    var requiresNewGrant: Bool {
+        switch self {
+        case .unauthorized, .insufficientScope: true
+        default: false
+        }
+    }
+}
+
 enum SidebarSection: String, CaseIterable, Hashable, Identifiable {
     case posts
     case readLater
@@ -38,20 +47,20 @@ enum SidebarSection: String, CaseIterable, Hashable, Identifiable {
 enum ComposerRoute: Codable, Hashable, Sendable, Identifiable {
     case new(
         draftID: UUID = UUID(),
-        accountID: UUID,
+        siteID: SiteID,
         initialType: PostType? = nil,
         initialMediaURL: URL? = nil,
         initialMediaIsVideo: Bool = false
     )
-    case editPost(accountID: UUID, post: MicropubPost)
+    case editPost(siteID: SiteID, post: MicropubPost)
     case editDraft(draftID: UUID)
 
     var id: String {
         switch self {
         case .new(let draftID, _, _, _, _):
             "new-\(draftID.uuidString)"
-        case .editPost(let accountID, let post):
-            "edit-\(accountID.uuidString)-\(post.id)"
+        case .editPost(let siteID, let post):
+            "edit-\(siteID.accountID)-\(siteID.uid ?? "")-\(post.id)"
         case .editDraft(let draftID):
             "draft-\(draftID.uuidString)"
         }
@@ -60,7 +69,7 @@ enum ComposerRoute: Codable, Hashable, Sendable, Identifiable {
 
 struct UndoDeleteBanner: Equatable, Identifiable {
     let id = UUID()
-    let accountID: UUID
+    let siteID: SiteID
     let postURL: URL
     let title: String
 }
@@ -75,8 +84,10 @@ struct InfoToastBanner: Equatable, Identifiable {
 @Observable
 final class AppState {
     // Persistent settings
-    var accounts: [Account] = []
-    var selectedAccountID: UUID?
+    private(set) var accounts: [Account] = []
+    private(set) var session = SiteSession(nil)
+    var selectedSiteID: SiteID? { session.siteID }
+    private var configRequests: [UUID: UUID] = [:]
     var indieAuthConfig: IndieAuthClientConfig = IndieAuthClientConfig()
     var defaultPostStatus: PostStatus = .published
     var defaultPostType: PostType = .note
@@ -111,8 +122,8 @@ final class AppState {
     var isLoadingReadLater: Bool = false
     var hasLoadedReadLater: Bool = false
     var readLaterError: String?
-    var readLaterShareNotes: [URL: String] = [:]
-    var readLaterReplyDrafts: [URL: String] = [:]
+    var readLaterShareNotes: [SiteID: [URL: String]] = [:]
+    var readLaterReplyDrafts: [SiteID: [URL: String]] = [:]
 
     // Media state
     var mediaAssets: [MediaAsset] = []
@@ -138,7 +149,7 @@ final class AppState {
 
     // Dependencies
     let storage: AppGroupStorage
-    let tokenStore: KeychainTokenStore
+    let tokenStore: any TokenStore
     let micropubClient: MicropubClient
     let readLaterClient: ReadLaterClient
     let mediaClient: MediaClient
@@ -147,10 +158,7 @@ final class AppState {
     let syncEngine: DraftSyncEngine
 
     var selectedAccount: Account? {
-        if let selectedAccountID, let match = accounts.first(where: { $0.id == selectedAccountID }) {
-            return match
-        }
-        return accounts.first
+        accounts.account(for: selectedSiteID)
     }
 
     var availableTags: [String] {
@@ -196,13 +204,15 @@ final class AppState {
 
     init(
         storage: AppGroupStorage = AppGroupStorage(),
-        tokenStore: KeychainTokenStore = KeychainTokenStore(accessGroup: KeychainTokenStore.sharedAccessGroup)
+        tokenStore: any TokenStore = KeychainTokenStore(accessGroup: KeychainTokenStore.sharedAccessGroup),
+        micropubClient: MicropubClient = MicropubClient(),
+        mediaClient: MediaClient = MediaClient()
     ) {
         self.storage = storage
         self.tokenStore = tokenStore
-        self.micropubClient = MicropubClient()
+        self.micropubClient = micropubClient
         self.readLaterClient = ReadLaterClient(micropubClient: self.micropubClient)
-        self.mediaClient = MediaClient()
+        self.mediaClient = mediaClient
         self.indieAuthClient = IndieAuthClient()
         self.authCoordinator = IndieAuthSessionCoordinator(
             micropubClient: self.micropubClient,
@@ -216,7 +226,7 @@ final class AppState {
 
         let saved = storage.loadSettings()
         self.accounts = saved.accounts
-        self.selectedAccountID = saved.selectedAccountID ?? saved.accounts.first?.id
+        self.session = SiteSession(saved.selectedSiteID)
         self.indieAuthConfig = saved.indieAuthConfig
         self.defaultPostStatus = saved.defaultPostStatus
         self.defaultPostType = saved.defaultPostType
@@ -269,7 +279,8 @@ final class AppState {
     func persistSettings() {
         let snapshot = StoredAppSettings(
             accounts: accounts,
-            selectedAccountID: selectedAccountID,
+            selectedAccountID: selectedSiteID?.accountID,
+            selectedDestinationUID: selectedSiteID?.uid,
             indieAuthConfig: indieAuthConfig,
             defaultPostStatus: defaultPostStatus,
             defaultPostType: defaultPostType,
@@ -312,13 +323,40 @@ final class AppState {
         }
     }
 
-    func selectAccount(_ account: Account) {
+    func setAlias(_ value: String, for accountID: UUID, site: SiteID? = nil) {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { return }
+        let alias = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
+        if let site {
+            accounts[index].siteAliases[site] = alias
+        } else {
+            accounts[index].serverAlias = alias
+        }
+        persistSettings()
+    }
+
+    func selectSite(_ id: SiteID) {
+        guard id != selectedSiteID, accounts.account(for: id) != nil else { return }
+        resetContent(for: id)
+        persistSettings()
+    }
+
+    private func resetContent(for id: SiteID?) {
         postsTask?.cancel()
         readLaterTask?.cancel()
         mediaTask?.cancel()
         categoriesTask?.cancel()
 
-        selectedAccountID = account.id
+        session = SiteSession(id)
+        isLoadingPosts = false
+        isLoadingMedia = false
+        isLoadingReadLater = false
+        isUploadingMedia = false
+        mediaUploadProgress = 0
+        searchText = ""
+        errorMessage = nil
+        errorRequiresReauth = false
+        infoToast = nil
+        dismissUndoBanner()
         selectedPost = nil
         selectedReadLaterBookmark = nil
         selectedDraftID = nil
@@ -329,16 +367,13 @@ final class AppState {
         readLaterBookmarks = []
         hasLoadedReadLater = false
         readLaterError = nil
-        readLaterShareNotes = [:]
-        readLaterReplyDrafts = [:]
         mediaAssets = []
         mediaPaging = nil
         hasLoadedMedia = false
         categories = []
-        if !account.canReadDrafts {
+        if selectedAccount?.canReadDrafts == false {
             statusFilter = .published
         }
-        persistSettings()
     }
 
     func signIn(rawMeURL: String, reauthorizing accountID: UUID? = nil) async throws -> Account {
@@ -359,97 +394,104 @@ final class AppState {
         let account = try await authCoordinator.signIn(
             request, config: indieAuthConfig, allowLocalhost: allowLocalhostTesting
         )
+        if case .reauthorize = request, !accounts.contains(where: { $0.id == account.id }) {
+            try? tokenStore.deleteToken(forAccountID: account.id)
+            throw IndieAuthError.cancelled
+        }
+        configRequests[account.id] = nil
         accounts.storeConnection(account)
-        selectAccount(account)
-        await refreshPosts()
-        await refreshCategories()
+        reconcileSelection(after: account.id, reload: true)
         return account
     }
 
-    func refreshConfig(for account: Account) async {
+    func refreshConfig(for account: Account, silently: Bool = false) async {
+        guard let current = accounts.first(where: { $0.id == account.id }) else { return }
+        let request = UUID()
+        configRequests[account.id] = request
+        let token: String?
         do {
-            guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
-                errorMessage = "Missing access token for \(account.siteName). Please sign in again."
-                errorRequiresReauth = true
-                return
-            }
-            let config = try await micropubClient.fetchConfig(account: account, token: token)
-            guard let index = accounts.firstIndex(where: { $0.id == account.id }),
-                  try tokenStore.loadToken(forAccountID: account.id) == token else { return }
-            var updated = account
-            updated.applyConfig(config)
-            accounts[index] = updated
-            persistSettings()
-            showInfoToast("Configuration refreshed for \(updated.siteName)")
+            token = try tokenStore.loadToken(forAccountID: account.id)
         } catch {
+            if !silently { presentError(error) }
+            return
+        }
+        do {
+            guard let token else { throw DraftSyncError.missingAccessToken }
+            let config = try await micropubClient.fetchConfig(account: current, token: token)
+            guard configRequests[account.id] == request,
+                  let index = accounts.firstIndex(where: { $0.id == account.id }),
+                  try tokenStore.loadToken(forAccountID: account.id) == token else { return }
+            var updated = accounts[index]
+            updated.applyConfig(config)
+            let capabilitiesChanged = updated.supportedVisibilities != accounts[index].supportedVisibilities
+                || updated.mediaEndpoint != accounts[index].mediaEndpoint
+            accounts[index] = updated
+            reconcileSelection(after: account.id, reload: capabilitiesChanged || !silently)
+            if !silently { showInfoToast("Refreshed Sites for \(updated.serverName)") }
+        } catch {
+            guard configRequests[account.id] == request,
+                  let index = accounts.firstIndex(where: { $0.id == account.id }),
+                  (try? tokenStore.loadToken(forAccountID: account.id)) == token else { return }
+            if token == nil || (error as? MicropubError)?.requiresNewGrant == true {
+                invalidateGrant(accounts[index], error: error)
+            } else if !silently {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func invalidateGrant(_ account: Account, error: Error) {
+        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        configRequests[account.id] = nil
+        accounts[index].needsReauthorization = true
+        reconcileSelection(after: account.id, reload: true)
+        errorRequiresReauth = false
+        errorMessage = "Re-authorize \(account.serverName) in Settings → Servers. \(error.localizedDescription)"
+    }
+
+    private func handleReadFailure(_ error: Error, account: Account, readLater: Bool = false) {
+        if case .unauthorized = error as? MicropubError {
+            invalidateGrant(account, error: error)
+        } else if readLater {
+            readLaterError = error.localizedDescription
+        } else {
             presentError(error)
         }
     }
 
-    /// Quietly refreshes `q=config` when an already-signed-in account hasn't recorded server
-    /// visibility capabilities yet, so Read Later activates automatically after server upgrades.
-    func refreshConfigSilentlyIfNeeded() async {
-        guard let account = selectedAccount, account.supportedVisibilities.isEmpty else { return }
-        let targetID = account.id
-        guard let token = try? tokenStore.loadToken(forAccountID: targetID) else { return }
-        guard let config = try? await micropubClient.fetchConfig(account: account, token: token) else { return }
-        guard let idx = accounts.firstIndex(where: { $0.id == targetID }),
-              (try? tokenStore.loadToken(forAccountID: targetID)) == token else { return }
-        var updated = accounts[idx]
-        updated.supportedPostTypes = config.resolvedPostTypes
-        updated.syndicateTargets = config.syndicateTo
-        updated.supportedVisibilities = config.visibility
-        accounts[idx] = updated
+    private func reconcileSelection(after accountID: UUID, reload: Bool) {
+        let next = accounts.selection(restoring: selectedSiteID)
+        let lostSite = selectedSiteID != nil && next != selectedSiteID
+        if next != selectedSiteID || (reload && selectedSiteID?.accountID == accountID) {
+            resetContent(for: next)
+        }
         persistSettings()
+        if lostSite {
+            errorMessage = "Your previous Site is unavailable. Drafts remain on their original Site."
+        }
     }
 
-    func signOut(account: Account, modelContext: ModelContext? = nil) async {
-        if let token = try? tokenStore.loadToken(forAccountID: account.id) {
+    func refreshConnections() async {
+        for account in accounts where !account.needsReauthorization {
+            guard !Task.isCancelled else { return }
+            await refreshConfig(for: account, silently: true)
+        }
+    }
+
+    func signOut(account: Account) async {
+        let token = try? tokenStore.loadToken(forAccountID: account.id)
+        try? tokenStore.deleteToken(forAccountID: account.id)
+        configRequests[account.id] = nil
+        accounts.removeAll { $0.id == account.id }
+        readLaterShareNotes = readLaterShareNotes.filter { $0.key.accountID != account.id }
+        readLaterReplyDrafts = readLaterReplyDrafts.filter { $0.key.accountID != account.id }
+        let next = accounts.selection(restoring: selectedSiteID)
+        if next != selectedSiteID { resetContent(for: next) }
+        persistSettings()
+        if let token {
             let endpoint = account.revocationEndpoint ?? account.tokenEndpoint
             try? await indieAuthClient.revokeToken(revocationEndpoint: endpoint, accessToken: token)
         }
-        try? tokenStore.deleteToken(forAccountID: account.id)
-
-        // Purge any local drafts and staged GPS/media files belonging to the signed-out account.
-        if let modelContext {
-            let targetAccountID = account.id
-            let descriptor = FetchDescriptor<LocalDraft>(
-                predicate: #Predicate { $0.accountID == targetAccountID }
-            )
-            if let drafts = try? modelContext.fetch(descriptor) {
-                for draft in drafts {
-                    storage.cleanupDraftMedia(draftID: draft.id)
-                    modelContext.delete(draft)
-                }
-                try? modelContext.save()
-            }
-        }
-
-        accounts.removeAll { $0.id == account.id }
-        if selectedAccountID == account.id {
-            postsTask?.cancel()
-            readLaterTask?.cancel()
-            mediaTask?.cancel()
-            categoriesTask?.cancel()
-            selectedAccountID = accounts.first?.id
-            posts = []
-            postsPaging = nil
-            hasLoadedPosts = false
-            readLaterBookmarks = []
-            hasLoadedReadLater = false
-            readLaterError = nil
-            readLaterShareNotes = [:]
-            readLaterReplyDrafts = [:]
-            mediaAssets = []
-            mediaPaging = nil
-            hasLoadedMedia = false
-            categories = []
-            selectedPost = nil
-            selectedReadLaterBookmark = nil
-            selectedDraftID = nil
-            selectedMediaAsset = nil
-        }
-        persistSettings()
     }
 
     // MARK: - Posts
@@ -463,13 +505,14 @@ final class AppState {
     func refreshPosts() async {
         guard let account = selectedAccount else { return }
         let targetAccountID = account.id
+        let request = session.begin(.posts)
         postsTask?.cancel()
 
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.session.accepts(request, for: .posts) else { return }
             self.isLoadingPosts = true
             defer {
-                if self.selectedAccountID == targetAccountID {
+                if self.session.accepts(request, for: .posts) {
                     self.isLoadingPosts = false
                     if !Task.isCancelled {
                         self.hasLoadedPosts = true
@@ -478,8 +521,7 @@ final class AppState {
             }
             do {
                 guard let token = try self.tokenStore.loadToken(forAccountID: targetAccountID) else {
-                    self.errorMessage = "Missing access token. Please sign in again."
-                    self.errorRequiresReauth = true
+                    self.invalidateGrant(account, error: DraftSyncError.missingAccessToken)
                     return
                 }
                 let response = try await self.micropubClient.listPosts(
@@ -489,7 +531,7 @@ final class AppState {
                     offset: 0,
                     statusFilter: account.canReadDrafts ? self.statusFilter : .published
                 )
-                guard !Task.isCancelled, self.selectedAccountID == targetAccountID else { return }
+                guard !Task.isCancelled, self.session.accepts(request, for: .posts) else { return }
                 self.posts = response.items
                 self.postsPaging = response.paging
                 if let current = self.selectedPost {
@@ -498,8 +540,8 @@ final class AppState {
             } catch is CancellationError {
                 return
             } catch {
-                guard self.selectedAccountID == targetAccountID else { return }
-                self.presentError(error)
+                guard self.session.accepts(request, for: .posts) else { return }
+                self.handleReadFailure(error, account: account)
             }
         }
         postsTask = task
@@ -513,17 +555,17 @@ final class AppState {
               !isLoadingPosts
         else { return }
         let targetAccountID = account.id
+        let request = session.begin(.posts)
         isLoadingPosts = true
         defer {
-            if selectedAccountID == targetAccountID {
+            if session.accepts(request, for: .posts) {
                 isLoadingPosts = false
             }
         }
 
         do {
             guard let token = try tokenStore.loadToken(forAccountID: targetAccountID) else {
-                errorMessage = "Missing access token. Please sign in again."
-                errorRequiresReauth = true
+                invalidateGrant(account, error: DraftSyncError.missingAccessToken)
                 return
             }
             let nextOffset = posts.count
@@ -534,26 +576,27 @@ final class AppState {
                 offset: nextOffset,
                 statusFilter: account.canReadDrafts ? statusFilter : .published
             )
-            guard selectedAccountID == targetAccountID else { return }
+            guard session.accepts(request, for: .posts) else { return }
             let existingURLs = Set(posts.map(\.url))
             posts.append(contentsOf: response.items.filter { !existingURLs.contains($0.url) })
             postsPaging = response.paging
         } catch {
-            guard selectedAccountID == targetAccountID else { return }
-            presentError(error)
+            guard session.accepts(request, for: .posts) else { return }
+            handleReadFailure(error, account: account)
         }
     }
 
     func refreshCategories() async {
         guard let account = selectedAccount else { return }
         let targetAccountID = account.id
+        let request = session.begin(.categories)
         categoriesTask?.cancel()
 
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.session.accepts(request, for: .categories) else { return }
             guard let token = try? self.tokenStore.loadToken(forAccountID: targetAccountID) else { return }
             if let fetched = try? await self.micropubClient.fetchCategories(account: account, token: token) {
-                guard !Task.isCancelled, self.selectedAccountID == targetAccountID else { return }
+                guard !Task.isCancelled, self.session.accepts(request, for: .categories) else { return }
                 self.categories = fetched.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             }
         }
@@ -562,8 +605,9 @@ final class AppState {
     }
 
     @discardableResult
-    func updatePostCaption(post: MicropubPost, newContent: String) async throws -> MicropubPost {
-        guard let account = selectedAccount else { throw DraftSyncError.accountNotFound }
+    func updatePostCaption(siteID: SiteID, post: MicropubPost, newContent: String) async throws -> MicropubPost {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else { throw DraftSyncError.accountNotFound }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
             errorRequiresReauth = true
             throw DraftSyncError.missingAccessToken
@@ -591,6 +635,7 @@ final class AppState {
             original: post,
             updated: input
         )
+        guard session.id == sessionID else { throw CancellationError() }
         let updatedPost = MicropubPost(
             uid: post.uid,
             url: post.url,
@@ -616,8 +661,9 @@ final class AppState {
     }
 
     @discardableResult
-    func updatePhotoAltText(post: MicropubPost, photoIndex: Int, newAlt: String) async throws -> MicropubPost {
-        guard let account = selectedAccount else { throw DraftSyncError.accountNotFound }
+    func updatePhotoAltText(siteID: SiteID, post: MicropubPost, photoIndex: Int, newAlt: String) async throws -> MicropubPost {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else { throw DraftSyncError.accountNotFound }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
             errorRequiresReauth = true
             throw DraftSyncError.missingAccessToken
@@ -648,6 +694,7 @@ final class AppState {
             original: post,
             updated: input
         )
+        guard session.id == sessionID else { throw CancellationError() }
         let updatedPost = MicropubPost(
             uid: post.uid,
             url: post.url,
@@ -681,9 +728,9 @@ final class AppState {
         }
     }
 
-    func deletePost(_ post: MicropubPost, accountID: UUID? = nil) async {
-        let resolvedID = accountID ?? selectedAccount?.id
-        guard let resolvedID, let account = accounts.first(where: { $0.id == resolvedID }) else { return }
+    func deletePost(_ post: MicropubPost, siteID: SiteID) async {
+        guard let account = accounts.account(for: siteID) else { return }
+        let sessionID = session.id
         do {
             guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
                 errorMessage = "Missing access token."
@@ -691,21 +738,21 @@ final class AppState {
                 return
             }
             try await micropubClient.deletePost(account: account, token: token, url: post.url)
-            if selectedAccountID == account.id {
-                posts.removeAll { $0.url == post.url }
-                if selectedPost?.url == post.url {
-                    selectedPost = nil
-                }
+            guard session.id == sessionID, selectedSiteID == siteID else { return }
+            posts.removeAll { $0.url == post.url }
+            if selectedPost?.url == post.url {
+                selectedPost = nil
             }
-            showUndoBanner(accountID: account.id, postURL: post.url, title: post.displayTitle)
+            showUndoBanner(siteID: siteID, postURL: post.url, title: post.displayTitle)
         } catch {
+            guard session.id == sessionID, selectedSiteID == siteID else { return }
             presentError(error)
         }
     }
 
     func undoLastDelete() async {
         guard let banner = undoBanner,
-              let account = accounts.first(where: { $0.id == banner.accountID })
+              let account = accounts.account(for: banner.siteID)
         else { return }
         undoDismissTask?.cancel()
         undoBanner = nil
@@ -728,9 +775,9 @@ final class AppState {
         undoBanner = nil
     }
 
-    private func showUndoBanner(accountID: UUID, postURL: URL, title: String) {
+    private func showUndoBanner(siteID: SiteID, postURL: URL, title: String) {
         undoDismissTask?.cancel()
-        let banner = UndoDeleteBanner(accountID: accountID, postURL: postURL, title: title)
+        let banner = UndoDeleteBanner(siteID: siteID, postURL: postURL, title: title)
         undoBanner = banner
         undoDismissTask = Task { [weak self] in
             // Keep visible longer when VoiceOver is running so users aren't raced.
@@ -752,9 +799,9 @@ final class AppState {
     // MARK: - Read Later
 
     func refreshReadLater(showToastOnSuccess: Bool = false) async {
-        await refreshConfigSilentlyIfNeeded()
         guard let account = selectedAccount else { return }
         let targetAccountID = account.id
+        let request = session.begin(.readLater)
         readLaterTask?.cancel()
 
         guard account.supportsPrivateVisibility, account.canReadPrivatePosts else {
@@ -767,11 +814,11 @@ final class AppState {
         }
 
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.session.accepts(request, for: .readLater) else { return }
             self.isLoadingReadLater = true
             self.readLaterError = nil
             defer {
-                if self.selectedAccountID == targetAccountID {
+                if self.session.accepts(request, for: .readLater) {
                     self.isLoadingReadLater = false
                     if !Task.isCancelled {
                         self.hasLoadedReadLater = true
@@ -780,15 +827,14 @@ final class AppState {
             }
             do {
                 guard let token = try self.tokenStore.loadToken(forAccountID: targetAccountID) else {
-                    self.readLaterError = "Missing access token. Please sign in again."
-                    self.errorRequiresReauth = true
+                    self.invalidateGrant(account, error: DraftSyncError.missingAccessToken)
                     return
                 }
                 let fetched = try await self.readLaterClient.listAllBookmarks(
                     account: account,
                     token: token
                 )
-                guard !Task.isCancelled, self.selectedAccountID == targetAccountID else { return }
+                guard !Task.isCancelled, self.session.accepts(request, for: .readLater) else { return }
                 self.readLaterBookmarks = fetched
                 if let current = self.selectedReadLaterBookmark {
                     self.selectedReadLaterBookmark = fetched.first(where: { $0.url == current.url })
@@ -799,8 +845,8 @@ final class AppState {
             } catch is CancellationError {
                 return
             } catch {
-                guard self.selectedAccountID == targetAccountID else { return }
-                self.readLaterError = error.localizedDescription
+                guard self.session.accepts(request, for: .readLater) else { return }
+                self.handleReadFailure(error, account: account, readLater: true)
             }
         }
         readLaterTask = task
@@ -808,8 +854,9 @@ final class AppState {
     }
 
     @discardableResult
-    func updateReadLaterBookmarkTitle(_ bookmark: MicropubPost, newTitle: String?) async throws -> MicropubPost {
-        guard let account = selectedAccount else {
+    func updateReadLaterBookmarkTitle(siteID: SiteID, _ bookmark: MicropubPost, newTitle: String?) async throws -> MicropubPost {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else {
             throw DraftSyncError.accountNotFound
         }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
@@ -825,6 +872,7 @@ final class AppState {
             bookmark: bookmark,
             title: normalizedTitle
         )
+        guard session.id == sessionID else { throw CancellationError() }
         let updatedBookmark = MicropubPost(
             uid: bookmark.uid,
             url: bookmark.url,
@@ -855,8 +903,9 @@ final class AppState {
     }
 
     @discardableResult
-    func saveToReadLater(rawURL: String, title: String?) async throws -> URL {
-        guard let account = selectedAccount else {
+    func saveToReadLater(siteID: SiteID, rawURL: String, title: String?) async throws -> URL {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else {
             throw DraftSyncError.accountNotFound
         }
         guard account.supportsPrivateVisibility else {
@@ -876,13 +925,15 @@ final class AppState {
             url: parsed,
             title: title
         )
+        guard session.id == sessionID else { return createdURL }
         await refreshReadLater()
         showInfoToast("Saved to Read Later", systemImage: "bookmark.fill")
         return createdURL
     }
 
-    func shareReadLaterBookmark(_ bookmark: MicropubPost, note: String, title: String? = nil) async throws {
-        guard let account = selectedAccount else {
+    func shareReadLaterBookmark(siteID: SiteID, _ bookmark: MicropubPost, note: String, title: String? = nil) async throws {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else {
             throw DraftSyncError.accountNotFound
         }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
@@ -897,18 +948,20 @@ final class AppState {
             title: title,
             publishedAt: Date()
         )
+        guard session.id == sessionID else { return }
         readLaterBookmarks.removeAll { $0.url == bookmark.url }
         if selectedReadLaterBookmark?.url == bookmark.url {
             selectedReadLaterBookmark = nil
         }
-        readLaterShareNotes.removeValue(forKey: bookmark.url)
-        readLaterReplyDrafts.removeValue(forKey: bookmark.url)
+        readLaterShareNotes[siteID]?.removeValue(forKey: bookmark.url)
+        readLaterReplyDrafts[siteID]?.removeValue(forKey: bookmark.url)
         await refreshPosts()
         showInfoToast("Shared bookmark publicly", systemImage: "paperplane.fill")
     }
 
-    func replyToReadLaterBookmark(_ bookmark: MicropubPost, replyText: String) async throws {
-        guard let account = selectedAccount else {
+    func replyToReadLaterBookmark(siteID: SiteID, _ bookmark: MicropubPost, replyText: String) async throws {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else {
             throw DraftSyncError.accountNotFound
         }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
@@ -922,12 +975,13 @@ final class AppState {
                 bookmark: bookmark,
                 replyText: replyText
             )
+            guard session.id == sessionID else { return }
             readLaterBookmarks.removeAll { $0.url == bookmark.url }
             if selectedReadLaterBookmark?.url == bookmark.url {
                 selectedReadLaterBookmark = nil
             }
-            readLaterShareNotes.removeValue(forKey: bookmark.url)
-            readLaterReplyDrafts.removeValue(forKey: bookmark.url)
+            readLaterShareNotes[siteID]?.removeValue(forKey: bookmark.url)
+            readLaterReplyDrafts[siteID]?.removeValue(forKey: bookmark.url)
             await refreshPosts()
             showInfoToast("Reply published", systemImage: "arrowshape.turn.up.left.fill")
         } catch let error as ReadLaterError {
@@ -938,8 +992,9 @@ final class AppState {
         }
     }
 
-    func deleteReadLaterBookmark(_ bookmark: MicropubPost) async throws {
-        guard let account = selectedAccount else {
+    func deleteReadLaterBookmark(siteID: SiteID, _ bookmark: MicropubPost) async throws {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else {
             throw DraftSyncError.accountNotFound
         }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
@@ -951,13 +1006,14 @@ final class AppState {
             token: token,
             bookmark: bookmark
         )
+        guard session.id == sessionID else { return }
         readLaterBookmarks.removeAll { $0.url == bookmark.url }
         if selectedReadLaterBookmark?.url == bookmark.url {
             selectedReadLaterBookmark = nil
         }
-        readLaterShareNotes.removeValue(forKey: bookmark.url)
-        readLaterReplyDrafts.removeValue(forKey: bookmark.url)
-        showUndoBanner(accountID: account.id, postURL: bookmark.url, title: bookmark.displayTitle)
+        readLaterShareNotes[siteID]?.removeValue(forKey: bookmark.url)
+        readLaterReplyDrafts[siteID]?.removeValue(forKey: bookmark.url)
+        showUndoBanner(siteID: siteID, postURL: bookmark.url, title: bookmark.displayTitle)
     }
 
     // MARK: - Media Library
@@ -965,13 +1021,14 @@ final class AppState {
     func refreshMedia() async {
         guard let account = selectedAccount, account.canReadMedia else { return }
         let targetAccountID = account.id
+        let request = session.begin(.media)
         mediaTask?.cancel()
 
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.session.accepts(request, for: .media) else { return }
             self.isLoadingMedia = true
             defer {
-                if self.selectedAccountID == targetAccountID {
+                if self.session.accepts(request, for: .media) {
                     self.isLoadingMedia = false
                     if !Task.isCancelled {
                         self.hasLoadedMedia = true
@@ -980,8 +1037,7 @@ final class AppState {
             }
             do {
                 guard let token = try self.tokenStore.loadToken(forAccountID: targetAccountID) else {
-                    self.errorMessage = "Missing access token. Please sign in again."
-                    self.errorRequiresReauth = true
+                    self.invalidateGrant(account, error: DraftSyncError.missingAccessToken)
                     return
                 }
                 let response = try await self.mediaClient.listMedia(
@@ -990,7 +1046,7 @@ final class AppState {
                     limit: 24,
                     offset: 0
                 )
-                guard !Task.isCancelled, self.selectedAccountID == targetAccountID else { return }
+                guard !Task.isCancelled, self.session.accepts(request, for: .media) else { return }
                 self.mediaAssets = response.items
                 self.mediaPaging = response.paging
                 if let current = self.selectedMediaAsset {
@@ -999,8 +1055,8 @@ final class AppState {
             } catch is CancellationError {
                 return
             } catch {
-                guard self.selectedAccountID == targetAccountID else { return }
-                self.presentError(error)
+                guard self.session.accepts(request, for: .media) else { return }
+                self.handleReadFailure(error, account: account)
             }
         }
         mediaTask = task
@@ -1014,17 +1070,17 @@ final class AppState {
               !isLoadingMedia
         else { return }
         let targetAccountID = account.id
+        let request = session.begin(.media)
         isLoadingMedia = true
         defer {
-            if selectedAccountID == targetAccountID {
+            if session.accepts(request, for: .media) {
                 isLoadingMedia = false
             }
         }
 
         do {
             guard let token = try tokenStore.loadToken(forAccountID: targetAccountID) else {
-                errorMessage = "Missing access token. Please sign in again."
-                errorRequiresReauth = true
+                invalidateGrant(account, error: DraftSyncError.missingAccessToken)
                 return
             }
             let response = try await mediaClient.listMedia(
@@ -1033,18 +1089,19 @@ final class AppState {
                 limit: paging.limit,
                 offset: mediaAssets.count
             )
-            guard selectedAccountID == targetAccountID else { return }
+            guard session.accepts(request, for: .media) else { return }
             let existing = Set(mediaAssets.map(\.url))
             mediaAssets.append(contentsOf: response.items.filter { !existing.contains($0.url) })
             mediaPaging = response.paging
         } catch {
-            guard selectedAccountID == targetAccountID else { return }
-            presentError(error)
+            guard session.accepts(request, for: .media) else { return }
+            handleReadFailure(error, account: account)
         }
     }
 
-    func uploadImageData(_ data: Data, filename: String, refreshAfter: Bool = true) async throws -> URL {
-        guard let account = selectedAccount else { throw DraftSyncError.accountNotFound }
+    func uploadImageData(siteID: SiteID, _ data: Data, filename: String, refreshAfter: Bool = true) async throws -> URL {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else { throw DraftSyncError.accountNotFound }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
             throw DraftSyncError.missingAccessToken
         }
@@ -1064,7 +1121,7 @@ final class AppState {
 
         isUploadingMedia = true
         mediaUploadProgress = 0
-        defer { isUploadingMedia = false }
+        defer { if session.id == sessionID { isUploadingMedia = false } }
 
         let url = try await mediaClient.uploadMedia(
             account: account,
@@ -1074,25 +1131,27 @@ final class AppState {
             contentType: prepared.contentType,
             onProgress: { [weak self] progress in
                 Task { @MainActor [weak self] in
+                    guard self?.session.id == sessionID else { return }
                     self?.mediaUploadProgress = progress
                 }
             }
         )
-        if refreshAfter {
+        if refreshAfter, session.id == sessionID {
             await refreshMedia()
         }
         return url
     }
 
-    func uploadVideoFile(at fileURL: URL, filename: String? = nil, refreshAfter: Bool = true) async throws -> URL {
-        guard let account = selectedAccount else { throw DraftSyncError.accountNotFound }
+    func uploadVideoFile(siteID: SiteID, at fileURL: URL, filename: String? = nil, refreshAfter: Bool = true) async throws -> URL {
+        let sessionID = session.id
+        guard selectedSiteID == siteID, let account = selectedAccount else { throw DraftSyncError.accountNotFound }
         guard let token = try tokenStore.loadToken(forAccountID: account.id) else {
             throw DraftSyncError.missingAccessToken
         }
         let prepared = try MediaTranscoder.validateVideoForUpload(fileURL: fileURL, filename: filename)
         isUploadingMedia = true
         mediaUploadProgress = 0
-        defer { isUploadingMedia = false }
+        defer { if session.id == sessionID { isUploadingMedia = false } }
 
         let url = try await mediaClient.uploadMedia(
             account: account,
@@ -1102,11 +1161,12 @@ final class AppState {
             contentType: prepared.contentType,
             onProgress: { [weak self] progress in
                 Task { @MainActor [weak self] in
+                    guard self?.session.id == sessionID else { return }
                     self?.mediaUploadProgress = progress
                 }
             }
         )
-        if refreshAfter {
+        if refreshAfter, session.id == sessionID {
             await refreshMedia()
         }
         return url

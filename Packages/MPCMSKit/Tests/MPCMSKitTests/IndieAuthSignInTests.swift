@@ -107,7 +107,8 @@ struct IndieAuthSignInTests {
         #expect(broad.id != restricted.id)
         #expect(broad.meURL == restricted.meURL)
         #expect(broad.meURL.absoluteString == profile)
-        #expect(broad.siteURL?.absoluteString == "https://notes.example.com/")
+        #expect(broad.sites.map(\.name) == ["Notes", "Garden"])
+        #expect(broad.sites.first?.url?.absoluteString == "https://notes.example.com/")
         #expect(broad.micropubEndpoint.absoluteString == "https://cms.example.com/micropub")
         #expect(broad.mediaEndpoint?.absoluteString == "https://cms.example.com/media")
         #expect(restricted.siteURL == nil)
@@ -130,7 +131,7 @@ struct IndieAuthSignInTests {
         #expect(renewed.id == restricted.id)
         #expect(try tokens.loadToken(forAccountID: broad.id) == "broad")
         #expect(try tokens.loadToken(forAccountID: restricted.id) == "new")
-        try await publish(broad, destination: "Site:+A/1")
+        try await publish(try #require(broad.scoped(to: broad.sites[0].id)), destination: "Site:+A/1")
     }
 
     @Test("multi-site/ISC-1: profile issuer, authorization endpoint and identity must match before saving")
@@ -153,23 +154,26 @@ struct IndieAuthSignInTests {
         }
     }
 
-    @Test("multi-site/ISC-2: choosing another Site for the same profile cannot replace a saved grant")
-    func rejectDifferentSite() async throws {
+    @Test("multi-site/ISC-2,5: new consent changes access without remapping the old Site")
+    func changedConsent() async throws {
         let tokens = InMemoryTokenStore()
         let original = try await connect(
             .address(root), tokens: tokens, address: root, me: profile, grant: "original",
             config: #"{"destination":[{"uid":"https://notes.example.com/","name":"Notes"}]}"#
         )
         #expect(original.siteURL?.host == "notes.example.com")
-        for config in [#"{"destination":[{"uid":"garden","name":"Garden"}]}"#, "{}"] {
-            do {
-                _ = try await connect(
-                    .reauthorize(original), tokens: tokens, address: root, me: profile, config: config
-                )
-                Issue.record("Changed the Site of an existing connection")
-            } catch IndieAuthError.authorizationDenied {}
-            #expect(try tokens.loadToken(forAccountID: original.id) == "original")
-        }
+        do {
+            _ = try await connect(.reauthorize(original), tokens: tokens, address: root, me: profile, config: "{}")
+            Issue.record("Accepted a missing destination list")
+        } catch IndieAuthError.authorizationDenied {}
+        #expect(try tokens.loadToken(forAccountID: original.id) == "original")
+        let updated = try await connect(
+            .reauthorize(original), tokens: tokens, address: root, me: profile,
+            config: #"{"destination":[{"uid":"garden","name":"Garden"}]}"#
+        )
+        #expect(updated.id == original.id)
+        #expect(updated.scoped(to: original.sites[0].id) == nil)
+        #expect(updated.sites.map(\.id.uid) == ["garden"])
     }
 
     @Test("multi-site/ISC-13: direct Micro.blog and legacy providers publish without a destination")

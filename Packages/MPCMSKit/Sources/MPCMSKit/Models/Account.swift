@@ -52,6 +52,10 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
     public var scopes: [String]
     public var supportedPostTypes: [PostType]
     public var destinations: [MicropubDestination]
+    public var requiresDestination: Bool
+    public var needsReauthorization = false
+    public var serverAlias: String?
+    public var siteAliases: [SiteID: String] = [:]
     public var syndicateTargets: [SyndicateTarget]
     public var supportedVisibilities: [PostVisibility]
 
@@ -83,6 +87,7 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         self.scopes = scopes
         self.supportedPostTypes = supportedPostTypes
         self.destinations = destinations
+        self.requiresDestination = !destinations.isEmpty
         self.syndicateTargets = syndicateTargets
         self.supportedVisibilities = supportedVisibilities
     }
@@ -102,6 +107,10 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         self.supportedPostTypes = try c.decodeIfPresent([PostType].self, forKey: .supportedPostTypes)
             ?? [.article, .note, .photo, .bookmark, .reply]
         self.destinations = try c.decodeIfPresent([MicropubDestination].self, forKey: .destinations) ?? []
+        requiresDestination = try c.decodeIfPresent(Bool.self, forKey: .requiresDestination) ?? !destinations.isEmpty
+        needsReauthorization = try c.decodeIfPresent(Bool.self, forKey: .needsReauthorization) ?? false
+        serverAlias = try c.decodeIfPresent(String.self, forKey: .serverAlias)
+        siteAliases = try c.decodeIfPresent([SiteID: String].self, forKey: .siteAliases) ?? [:]
         self.syndicateTargets = try c.decodeIfPresent([SyndicateTarget].self, forKey: .syndicateTargets) ?? []
         self.supportedVisibilities = try c.decodeIfPresent([PostVisibility].self, forKey: .supportedVisibilities) ?? []
     }
@@ -162,22 +171,19 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         !canCreate && !canUpdate && !canDelete
     }
 
-    public var primaryDestinationUID: String? {
-        destinations.first?.uid
-    }
-
     public mutating func applyConfig(_ config: MicropubConfig) {
         let allowHTTP = micropubEndpoint.scheme == "http" && IndieAuthDiscovery.isLoopbackHost(micropubEndpoint.host)
         if let media = config.mediaEndpoint,
            let validated = try? IndieAuthDiscovery.validateEndpointURL(media, allowingHTTP: allowHTTP) {
             mediaEndpoint = validated
         }
+        requiresDestination = requiresDestination || config.specifiesDestinations
         destinations = config.destinations
-        if let first = destinations.first {
+        if destinations.count == 1, let first = destinations.first {
             siteName = first.name
             siteURL = first.displayURL
         } else {
-            siteURL = isMicroBlog || meURL == signInURL ? meURL : nil
+            siteURL = !requiresDestination && (isMicroBlog || meURL == signInURL) ? meURL : nil
             siteName = siteURL?.host ?? signInURL.host ?? "Site"
         }
         supportedPostTypes = config.resolvedPostTypes
@@ -190,7 +196,10 @@ public extension Array where Element == Account {
     /// A single IndieAuth profile can authorize multiple independent connections.
     mutating func storeConnection(_ account: Account) {
         if let index = firstIndex(where: { $0.id == account.id }) {
+            let previous = self[index]
             self[index] = account
+            self[index].serverAlias = previous.serverAlias
+            self[index].siteAliases = previous.siteAliases
         } else {
             append(account)
         }

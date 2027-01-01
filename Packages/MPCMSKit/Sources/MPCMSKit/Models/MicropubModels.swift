@@ -558,14 +558,16 @@ public struct MicropubPostTypeInfo: Sendable, Codable, Equatable, Hashable {
 
 public struct MicropubConfig: Sendable, Codable, Equatable {
     public let mediaEndpoint: URL?
-    public let destinations: [MicropubDestination]
+    private let advertisedDestinations: [MicropubDestination]?
+    public var destinations: [MicropubDestination] { advertisedDestinations ?? [] }
+    public var specifiesDestinations: Bool { advertisedDestinations != nil }
     public let postTypes: [MicropubPostTypeInfo]
     public let syndicateTo: [SyndicateTarget]
     public let visibility: [PostVisibility]
 
     enum CodingKeys: String, CodingKey {
         case mediaEndpoint = "media-endpoint"
-        case destinations = "destination"
+        case advertisedDestinations = "destination"
         case postTypes = "post-types"
         case syndicateTo = "syndicate-to"
         case visibility
@@ -573,13 +575,13 @@ public struct MicropubConfig: Sendable, Codable, Equatable {
 
     public init(
         mediaEndpoint: URL? = nil,
-        destinations: [MicropubDestination] = [],
+        destinations: [MicropubDestination]? = nil,
         postTypes: [MicropubPostTypeInfo] = [],
         syndicateTo: [SyndicateTarget] = [],
         visibility: [PostVisibility] = []
     ) {
         self.mediaEndpoint = mediaEndpoint
-        self.destinations = destinations
+        self.advertisedDestinations = destinations
         self.postTypes = postTypes
         self.syndicateTo = syndicateTo
         self.visibility = visibility
@@ -592,7 +594,9 @@ public struct MicropubConfig: Sendable, Codable, Equatable {
         } else {
             self.mediaEndpoint = nil
         }
-        self.destinations = try container.decodeIfPresent([MicropubDestination].self, forKey: .destinations) ?? []
+        advertisedDestinations = container.contains(.advertisedDestinations)
+            ? try container.decodeIfPresent([MicropubDestination].self, forKey: .advertisedDestinations) ?? []
+            : nil
         self.postTypes = try container.decodeIfPresent([MicropubPostTypeInfo].self, forKey: .postTypes) ?? []
         self.syndicateTo = try container.decodeIfPresent([SyndicateTarget].self, forKey: .syndicateTo) ?? []
         let rawVis = try container.decodeIfPresent([String].self, forKey: .visibility) ?? []

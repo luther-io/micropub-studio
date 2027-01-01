@@ -39,7 +39,7 @@ public struct MicropubClient: Sendable {
         destination: String? = nil
     ) async throws -> [String] {
         var items = [URLQueryItem(name: "q", value: "category")]
-        if let destination = destination ?? account.primaryDestinationUID {
+        if let destination = try account.requestDestination(destination) {
             items.append(URLQueryItem(name: "mp-destination", value: destination))
         }
         let url = try buildQueryURL(endpoint: account.micropubEndpoint, items: items)
@@ -78,7 +78,7 @@ public struct MicropubClient: Sendable {
             URLQueryItem(name: "limit", value: String(min(max(limit, 1), 100))),
             URLQueryItem(name: "offset", value: String(max(offset, 0))),
         ]
-        if let destination = destination ?? account.primaryDestinationUID {
+        if let destination = try account.requestDestination(destination) {
             items.append(URLQueryItem(name: "mp-destination", value: destination))
         }
         if let visibility {
@@ -113,7 +113,7 @@ public struct MicropubClient: Sendable {
             URLQueryItem(name: "q", value: "source"),
             URLQueryItem(name: "url", value: postURL.absoluteString),
         ]
-        if let destination = destination ?? account.primaryDestinationUID {
+        if let destination = try account.requestDestination(destination) {
             items.append(URLQueryItem(name: "mp-destination", value: destination))
         }
         let url = try buildQueryURL(endpoint: account.micropubEndpoint, items: items)
@@ -127,7 +127,7 @@ public struct MicropubClient: Sendable {
         draft: PostDraftInput,
         destination: String? = nil
     ) async throws -> URL {
-        let body = try draft.buildCreatePayload(destination: destination ?? account.primaryDestinationUID)
+        let body = try draft.buildCreatePayload(destination: account.requestDestination(destination))
         let (data, http) = try await performAuthorizedPOST(
             url: account.micropubEndpoint,
             token: token,
@@ -159,7 +159,7 @@ public struct MicropubClient: Sendable {
         let body = try updated.buildUpdatePayload(
             url: postURL,
             original: original,
-            destination: destination ?? account.primaryDestinationUID
+            destination: account.requestDestination(destination)
         )
         let (data, _) = try await performAuthorizedPOST(
             url: account.micropubEndpoint,
@@ -186,7 +186,7 @@ public struct MicropubClient: Sendable {
             "action": "delete",
             "url": postURL.absoluteString,
         ]
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             payload["mp-destination"] = dest
         }
         let body = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
@@ -203,7 +203,7 @@ public struct MicropubClient: Sendable {
             "action": "undelete",
             "url": postURL.absoluteString,
         ]
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             payload["mp-destination"] = dest
         }
         let body = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
@@ -234,6 +234,7 @@ public struct MicropubClient: Sendable {
         var existing = components.queryItems ?? []
         existing.append(contentsOf: items)
         components.queryItems = existing
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else {
             throw MicropubError.invalidResponse("Could not build Micropub query URL")
         }

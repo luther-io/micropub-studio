@@ -72,7 +72,7 @@ public struct ReadLaterClient: Sendable {
             "type": ["h-entry"],
             "properties": props,
         ]
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             payload["mp-destination"] = dest
         }
 
@@ -190,7 +190,7 @@ public struct ReadLaterClient: Sendable {
         } else {
             payload["delete"] = ["name"]
         }
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             payload["mp-destination"] = dest
         }
 
@@ -253,7 +253,7 @@ public struct ReadLaterClient: Sendable {
         if !deleteKeys.isEmpty {
             payload["delete"] = deleteKeys
         }
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             payload["mp-destination"] = dest
         }
 
@@ -303,7 +303,7 @@ public struct ReadLaterClient: Sendable {
                 "content": [cleanReply],
             ],
         ]
-        if let dest = destination ?? account.primaryDestinationUID {
+        if let dest = try account.requestDestination(destination) {
             payload["mp-destination"] = dest
         }
 
