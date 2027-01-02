@@ -127,6 +127,10 @@ public struct Account: Sendable, Codable, Equatable, Hashable, Identifiable {
         normalizedScopes.contains("create")
     }
 
+    public var canReadSyndication: Bool {
+        !isMicroBlog && micropubEndpoint.path == "/micropub" && normalizedScopes.contains("read")
+    }
+
     public var canUpdate: Bool {
         normalizedScopes.contains("update") || (isMicroBlog && normalizedScopes.contains("create"))
     }

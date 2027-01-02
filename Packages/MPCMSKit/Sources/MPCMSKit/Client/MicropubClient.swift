@@ -227,7 +227,7 @@ public struct MicropubClient: Sendable {
         return try await performAuthorizedPOST(url: account.micropubEndpoint, token: token, body: body)
     }
 
-    private func buildQueryURL(endpoint: URL, items: [URLQueryItem]) throws -> URL {
+    func buildQueryURL(endpoint: URL, items: [URLQueryItem]) throws -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: true) else {
             throw MicropubError.invalidResponse("Invalid Micropub endpoint URL")
         }
@@ -241,7 +241,7 @@ public struct MicropubClient: Sendable {
         return url
     }
 
-    private func performAuthorizedGET(url: URL, token: String) async throws -> (Data, HTTPURLResponse) {
+    func performAuthorizedGET(url: URL, token: String) async throws -> (Data, HTTPURLResponse) {
         // Different grants share the same endpoint, even when their Site lists differ.
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
@@ -250,7 +250,7 @@ public struct MicropubClient: Sendable {
         return try await execute(request)
     }
 
-    private func performAuthorizedPOST(url: URL, token: String, body: Data) async throws -> (Data, HTTPURLResponse) {
+    func performAuthorizedPOST(url: URL, token: String, body: Data) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
