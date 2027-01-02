@@ -37,7 +37,9 @@ struct SiteSwitcherView: View {
                 appState.selectSite($0)
             }
             Divider()
-            Button("Connect to Server", systemImage: "plus") { appState.isPresentingSignIn = true }
+            Button(appState.accounts.isEmpty ? "Add Server" : "Add Another Server", systemImage: "plus") {
+                appState.isPresentingSignIn = true
+            }
         } label: {
             if let account = appState.selectedAccount {
                 SiteBadgePill(account: account, showChevron: true)
