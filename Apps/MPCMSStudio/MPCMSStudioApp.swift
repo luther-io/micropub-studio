@@ -6,6 +6,9 @@ import SwiftUI
 struct MPCMSStudioApp: App {
     @State private var appState: AppState
     private let modelContainer: ModelContainer
+    #if os(macOS)
+    @State private var updateRequest = 0
+    #endif
 
     init() {
         let storage = AppGroupStorage()
@@ -39,11 +42,22 @@ struct MPCMSStudioApp: App {
         }
         #if os(macOS)
         .commands {
-            AppCommands(appState: appState)
+            AppCommands(appState: appState, updateRequest: $updateRequest)
         }
         #endif
 
         #if os(macOS)
+        Window("Software Update", id: "updates") {
+            if MacUpdateView.isSupported {
+                MacUpdateView(request: $updateRequest)
+                    .tint(StudioTheme.accent)
+            }
+        }
+        .commandsRemoved()
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
         WindowGroup("Compose", id: "composer", for: ComposerRoute.self) { $route in
             if let route {
                 ComposerView(route: route)
@@ -69,6 +83,7 @@ struct MPCMSStudioApp: App {
 #if os(macOS)
 private struct AppCommands: Commands {
     let appState: AppState
+    @Binding var updateRequest: Int
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.pasteImageAction) private var pasteImageAction
 
@@ -84,6 +99,15 @@ private struct AppCommands: Commands {
     }
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if MacUpdateView.isSupported {
+                Button("Check for Updates…") {
+                    updateRequest += 1
+                    openWindow(id: "updates")
+                }
+            }
+        }
+
         CommandGroup(replacing: .newItem) {
             Button(appState.newPostAction == .saveLocal ? "New Draft" : "New Post") {
                 if let siteID = appState.selectedSiteID {
