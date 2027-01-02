@@ -1,0 +1,57 @@
+name: Prepare Mac release
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Successful Xcode Cloud build number for the current main commit
+        type: string
+        required: true
+      draft:
+        description: Create a draft GitHub Release after verification
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: mac-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'luther-io/micropub-studio' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 20
+    environment: mac-release
+    permissions:
+      contents: write
+    env:
+      CLOUD_BUILD: ${{ inputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reject stale dispatches and reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci_scripts/MacRelease/check-source.sh
+      - name: Test and build the archive downloader
+        run: |
+          swift test --package-path ci_scripts/MacRelease
+          bash ci_scripts/MacRelease/test-prepare.sh
+          swift build --package-path ci_scripts/MacRelease -c release
+      - name: Confirm main is unchanged before granting Apple access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci_scripts/MacRelease/check-source.sh
+      - name: Fetch the notarized Mac archive for this commit
+        env:
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          ci_scripts/MacRelease/.build/release/MacRelease "$CLOUD_BUILD" "$GITHUB_SHA" "$RUNNER_TEMP/stapled.zip"
+      - name: Verify the Mac app and prepare the requested output
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.draft && 'draft' || 'verify' }}
+        run: bash ci_scripts/MacRelease/prepare.sh "$RUNNER_TEMP/stapled.zip" "$CLOUD_BUILD" "$MODE"
