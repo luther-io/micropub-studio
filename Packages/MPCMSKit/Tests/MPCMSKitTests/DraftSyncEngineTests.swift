@@ -94,6 +94,11 @@ struct DraftSyncEngineTests {
         #expect(edit.forEditing.postType == .bookmark)
         #expect(edit.forEditing.targetStatus == requested)
         #expect(edit.forEditing.primaryAction == .submit(requested))
+
+        // An older autosave could carry the global default without an explicit delivery request.
+        var autosave = edit
+        autosave.syncState = .localDraft
+        #expect(autosave.forEditing.primaryAction == .submit(original.status))
     }
 
     @Test("Private bookmark edits keep their visibility and URL, including a deliberately edited URL")

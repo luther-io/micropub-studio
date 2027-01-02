@@ -178,7 +178,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public var primaryAction: ComposerAction {
         if syncState == .localDraft {
             if remoteURL == nil { return .saveLocal }
-            if originalPost?.status == .draft { return .submit(.draft) }
+            if let originalPost { return .submit(originalPost.status) }
         }
         return .submit(targetStatus)
     }
