@@ -1,5 +1,6 @@
-name: Prepare Mac release
+name: Mac release
 on:
+  status:
   workflow_dispatch:
     inputs:
       build:
@@ -12,20 +13,26 @@ on:
         default: false
 
 permissions: {}
-concurrency:
-  group: mac-release
-  cancel-in-progress: false
 
 jobs:
   prepare:
-    if: github.repository == 'luther-io/micropub-studio' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'luther-io/micropub-studio' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'status' && github.event.state == 'success' &&
+        github.event.sender.login == 'xcode-cloud[bot]' &&
+        startsWith(github.event.target_url, 'https://appstoreconnect.apple.com/teams/') &&
+        github.event.context == 'MicropubStudio | Default' && github.event.sha == github.sha))
+    concurrency:
+      group: mac-release
+      queue: max
     runs-on: macos-26
     timeout-minutes: 20
     environment: mac-release
     permissions:
       contents: write
     env:
-      CLOUD_BUILD: ${{ inputs.build }}
+      BUILD_SELECTOR: ${{ github.event_name == 'status' && github.event.target_url || inputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,9 +56,9 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
-          ci_scripts/MacRelease/.build/release/MacRelease "$CLOUD_BUILD" "$GITHUB_SHA" "$RUNNER_TEMP/stapled.zip"
+          ci_scripts/MacRelease/.build/release/MacRelease "$BUILD_SELECTOR" "$GITHUB_SHA" "$RUNNER_TEMP/stapled.zip"
       - name: Verify the Mac app and prepare the requested output
         env:
           GH_TOKEN: ${{ github.token }}
-          MODE: ${{ inputs.draft && 'draft' || 'verify' }}
-        run: bash ci_scripts/MacRelease/prepare.sh "$RUNNER_TEMP/stapled.zip" "$CLOUD_BUILD" "$MODE"
+          MODE: ${{ github.event_name == 'status' && 'publish' || inputs.draft && 'draft' || 'verify' }}
+        run: bash ci_scripts/MacRelease/prepare.sh "$RUNNER_TEMP/stapled.zip" "$(cat "$RUNNER_TEMP/stapled.zip.build")" "$MODE"

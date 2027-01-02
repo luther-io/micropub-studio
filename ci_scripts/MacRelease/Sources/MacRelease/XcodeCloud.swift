@@ -70,14 +70,36 @@ struct XcodeCloud {
         return page.data
     }
 
-    func archive(build: Int, commit: String) async throws -> Artifact {
+    enum BuildSelector {
+        case number(Int)
+        case run(UUID)
+
+        init(_ value: String) throws {
+            if let number = Int(value), number > 0, String(number) == value {
+                self = .number(number)
+            } else if let match = value.wholeMatch(of: #/https://appstoreconnect\.apple\.com/teams/([0-9a-fA-F-]+)/apps/6854243007/ci/builds/([0-9a-fA-F-]+)/?/#),
+                      UUID(uuidString: String(match.1)) != nil, let run = UUID(uuidString: String(match.2)) {
+                // Never fetch an event-supplied URL. Resolve the run within Studio's Apple product.
+                self = .run(run)
+            } else {
+                throw ReleaseError.invalidInput
+            }
+        }
+    }
+
+    func archive(build: BuildSelector, commit: String) async throws -> (number: Int, artifact: Artifact) {
         let decoder = JSONDecoder()
         let product = try decoder.decode(Product.self, from: await get("apps/6854243007/ciProduct"))
         let path = "ciProducts/\(product.data.id)/buildRuns?sort=-number&limit=200&include=sourceBranchOrTag"
         let builds = try decoder.decode(Builds.self, from: await get(path))
-        let matches = builds.data.filter { $0.attributes.number == build }
+        let matches = builds.data.filter { run in
+            switch build {
+            case .number(let number): run.attributes.number == number
+            case .run(let id): UUID(uuidString: run.id) == id
+            }
+        }
         guard matches.count == 1, let run = matches.first else { throw ReleaseError.buildNotFound }
-        guard run.attributes.completionStatus == "SUCCEEDED",
+        guard run.attributes.number > 0, run.attributes.completionStatus == "SUCCEEDED",
               !run.attributes.isPullRequestBuild,
               run.attributes.sourceCommit?.commitSha == commit,
               let ref = run.relationships?.sourceBranchOrTag?.data,
@@ -98,6 +120,6 @@ struct XcodeCloud {
               url.user == nil, url.password == nil, (archive.fileSize ?? 0) > 0 else {
             throw ReleaseError.invalidDownload
         }
-        return archive
+        return (run.attributes.number, archive)
     }
 }
