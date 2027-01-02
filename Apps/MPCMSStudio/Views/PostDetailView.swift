@@ -26,10 +26,6 @@ struct PostDetailView: View {
         appState.selectedAccount?.canUpdate == true
     }
 
-    private var safeSyndicationLinks: [URL] {
-        post.syndication.filter { AppState.isSafeWebURL($0) }
-    }
-
     private var safePhotos: [MediaReference] {
         post.photos.filter { AppState.isSafeWebURL($0.value) }
     }
@@ -95,9 +91,9 @@ struct PostDetailView: View {
                     FlowTagsView(tags: post.tags)
                 }
 
-                if !safeSyndicationLinks.isEmpty {
-                    syndicationSection
-                }
+                SyndicationSection(siteID: siteID, sessionID: appState.session.id, post: post)
+                    .id(post.url)
+                    .id(appState.session.id)
             }
             #if os(iOS)
             .padding(16)
@@ -921,32 +917,6 @@ struct PostDetailView: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label): \(url.host ?? url.absoluteString)")
-    }
-
-    private var syndicationSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Syndicated To")
-                .font(.caption.bold())
-                .fontDesign(.rounded)
-                .foregroundStyle(.secondary)
-            WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(safeSyndicationLinks, id: \.self) { url in
-                    Link(destination: url) {
-                        Label(url.host ?? url.absoluteString, systemImage: "arrow.up.right.square")
-                            .font(.caption.weight(.medium))
-                            .fontDesign(.rounded)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(StudioTheme.card, in: Capsule())
-                            .overlay(Capsule().strokeBorder(StudioTheme.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(StudioTheme.accent)
-                    .accessibilityLabel("Syndicated on \(url.host ?? url.absoluteString)")
-                }
-            }
-        }
-        .padding(.top, 4)
     }
 }
 
