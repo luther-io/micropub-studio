@@ -270,7 +270,15 @@ final class AppState {
     }
 
     func persistSettings() {
-        let snapshot = StoredAppSettings(
+        do {
+            try saveSettings(accounts: accounts)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    private func saveSettings(accounts: [Account]) throws {
+        try storage.saveSettings(StoredAppSettings(
             accounts: accounts,
             selectedAccountID: selectedSiteID?.accountID,
             selectedDestinationUID: selectedSiteID?.uid,
@@ -281,12 +289,7 @@ final class AppState {
             autoSyncEnabled: autoSyncEnabled,
             includeGPSLocation: includeGPSLocation,
             allowLocalhostTesting: allowLocalhostTesting
-        )
-        do {
-            try storage.saveSettings(snapshot)
-        } catch {
-            presentError(error)
-        }
+        ))
     }
 
     func presentError(_ error: Error) {
@@ -316,15 +319,20 @@ final class AppState {
         }
     }
 
-    func setAlias(_ value: String, for accountID: UUID, site: SiteID? = nil) {
-        guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { return }
+    func setAlias(_ value: String, for accountID: UUID, site: SiteID? = nil) throws {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID }) else {
+            throw DraftSyncError.accountNotFound
+        }
+        var updated = accounts
         let alias = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
         if let site {
-            accounts[index].siteAliases[site] = alias
+            guard updated[index].sites.contains(where: { $0.id == site }) else { throw DraftSyncError.siteUnavailable }
+            updated[index].siteAliases[site] = alias
         } else {
-            accounts[index].serverAlias = alias
+            updated[index].serverAlias = alias
         }
-        persistSettings()
+        try saveSettings(accounts: updated)
+        accounts = updated
     }
 
     func selectSite(_ id: SiteID) {

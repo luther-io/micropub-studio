@@ -41,7 +41,7 @@ struct SignInView: View {
         VStack(spacing: 0) {
             if isPresentedModally {
                 HStack {
-                    Text(reauthorizingAccountID == nil ? "Connect to Server" : "Re-authorize Server")
+                    Text("Micropub Studio")
                         .font(StudioTheme.friendlyHeadline)
                     Spacer()
                     Button("Cancel") { dismiss() }
@@ -60,7 +60,7 @@ struct SignInView: View {
         #else
         NavigationStack {
             signInFormScroll
-                .navigationTitle(reauthorizingAccountID == nil ? "Connect to Server" : "Re-authorize Server")
+                .navigationTitle("Micropub Studio")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if isPresentedModally {
@@ -75,14 +75,12 @@ struct SignInView: View {
     }
 
     private var signInFormScroll: some View {
-        @Bindable var state = appState
-
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
                 headerSection
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Sign-in Address (IndieAuth)")
+                    Text("Sign-in Address")
                         .font(StudioTheme.friendlySubheadline)
 
                     TextField(
@@ -103,7 +101,7 @@ struct SignInView: View {
                     #endif
                     .onSubmit { startIndieAuthSignIn() }
 
-                    Text(verbatim: "Enter your Micropub CMS address, a Site’s sign-in address, or another site that supports IndieAuth.")
+                    Text("Use your Micropub CMS address or a Site’s IndieAuth sign-in address.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -140,7 +138,7 @@ struct SignInView: View {
                             ProgressView()
                                 .controlSize(.small)
                         }
-                        Text(signingInProvider == .indieAuth ? "Signing In…" : "Continue with IndieAuth")
+                        Text(signingInProvider == .indieAuth ? "Signing In…" : "Sign In")
                             .fontWeight(.semibold)
                         Spacer()
                     }
@@ -156,7 +154,7 @@ struct SignInView: View {
                 if reauthorizingAccountID == nil {
                     HStack(spacing: 12) {
                         VStack { Divider() }
-                        Text("or connect directly")
+                        Text("or")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         VStack { Divider() }
@@ -181,7 +179,7 @@ struct SignInView: View {
                                     .font(.callout.weight(.semibold))
                                     .fontDesign(.rounded)
                                     .foregroundStyle(.primary)
-                                Text(verbatim: "Opens micro.blog directly — no sign-in URL needed.")
+                                Text("No server address needed.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -291,7 +289,7 @@ struct SignInView: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(reauthorizingAccountID == nil ? "Connect to Server" : "Re-authorize Server")
+                Text(reauthorizingAccountID == nil ? "Connect to Your Server" : "Re-authorize Server")
                     .font(StudioTheme.friendlyTitle)
                 Text(verbatim: "Studio adds every Site you approve on this server.")
                     .font(.callout)

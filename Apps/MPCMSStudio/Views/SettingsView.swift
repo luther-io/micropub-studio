@@ -138,52 +138,16 @@ struct SettingsView: View {
     @ViewBuilder
     private var serversSection: some View {
         Section {
-            Button("Connect to Server", systemImage: "plus") { isPresentingAddSite = true }
+            Button(appState.accounts.isEmpty ? "Add Server" : "Add Another Server", systemImage: "plus") {
+                isPresentingAddSite = true
+            }
         } footer: {
-            Text("Aliases apply only on this device. Clear an alias to restore the current name.")
+            if !appState.accounts.isEmpty {
+                Text("Aliases save automatically on this device. Clear an alias to use the original name.")
+            }
         }
         ForEach(appState.accounts) { account in
-            Section(account.serverName) {
-                LabeledContent("Server", value: account.serverHost)
-                LabeledContent("Sign-in", value: account.signInURL.absoluteString)
-                    .textSelection(.enabled)
-                LabeledContent("Server alias") {
-                    TextField("Server alias", text: Binding(
-                        get: { account.serverAlias ?? "" },
-                        set: { appState.setAlias($0, for: account.id) }
-                    ), prompt: Text(verbatim: account.serverHost))
-                    .labelsHidden()
-                }
-                if account.sites.isEmpty {
-                    Text(account.needsReauthorization ? "Re-authorization required" : "No Sites authorized")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(account.sites) { site in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: site.label).font(.headline)
-                        if let url = site.url {
-                            Text(verbatim: url.absoluteString).font(.caption).foregroundStyle(.secondary)
-                        }
-                        LabeledContent("Site alias") {
-                            TextField("Site alias", text: Binding(
-                                get: { account.siteAliases[site.id] ?? "" },
-                                set: { appState.setAlias($0, for: account.id, site: site.id) }
-                            ), prompt: Text(verbatim: site.name))
-                            .labelsHidden()
-                            .accessibilityLabel("Alias for \(site.name)")
-                        }
-                    }
-                }
-                Text("Scopes: \(account.scopes.joined(separator: ", "))")
-                    .font(.caption).foregroundStyle(.secondary)
-                WrappingFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                    Button("Manage Site Access") { accessTarget = account }
-                    Button("Re-authorize") { reauthTarget = account }
-                    Button("Disconnect Server", role: .destructive) { accountPendingSignOut = account }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
+            serverSection(account)
         }
         let unavailable = allDrafts.filter { appState.accounts.account(for: $0.siteID) == nil }
         if !unavailable.isEmpty {
@@ -203,6 +167,34 @@ struct SettingsView: View {
                 }
             } footer: {
                 Text("You can open these drafts locally. They cannot sync until the original connection and Site are available.")
+            }
+        }
+    }
+
+    private func serverSection(_ account: Account) -> some View {
+        Section {
+            AliasField(account: account)
+            ForEach(account.sites) { site in
+                AliasField(account: account, site: site)
+            }
+            if account.sites.isEmpty {
+                Text(account.needsReauthorization ? "Re-authorization required" : "No Sites authorized")
+                    .foregroundStyle(.secondary)
+            }
+            Button("Manage Site Access", systemImage: "person.badge.key") { accessTarget = account }
+            if account.needsReauthorization {
+                Button("Re-authorize", systemImage: "key") { reauthTarget = account }
+            }
+            DisclosureGroup("Connection Details") {
+                LabeledContent("Sign-in", value: account.signInURL.absoluteString)
+                    .textSelection(.enabled)
+                LabeledContent("Permissions", value: account.scopes.joined(separator: ", "))
+                if !account.needsReauthorization {
+                    Button("Re-authorize", systemImage: "key") { reauthTarget = account }
+                }
+                Button("Disconnect Server", systemImage: "minus.circle", role: .destructive) {
+                    accountPendingSignOut = account
+                }
             }
         }
     }
@@ -265,6 +257,84 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section("About") {
             LabeledContent("Micropub Studio", value: appVersionString)
+        }
+    }
+}
+
+private struct AliasField: View {
+    @Environment(AppState.self) private var appState
+    let account: Account
+    var site: Site? = nil
+
+    @State private var unsavedText: String?
+    @State private var didSave = false
+
+    private var heading: String { site?.label ?? account.serverHost }
+    private var label: String { site == nil ? "Server alias" : "Site alias" }
+    private var alias: String {
+        if let site { return account.siteAliases[site.id] ?? "" }
+        return account.serverAlias ?? ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(verbatim: heading)
+                    .font(StudioTheme.friendlyHeadline)
+            } icon: {
+                Image(systemName: site == nil ? "server.rack" : "globe")
+                    .foregroundStyle(StudioTheme.accent)
+            }
+            if let site, !alias.isEmpty, alias != site.name {
+                Text("Original name: \(site.name)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let url = site?.url {
+                Text(verbatim: url.absoluteString)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if didSave {
+                    Label("Saved", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(StudioTheme.accent)
+                }
+            }
+            TextField(label, text: Binding(get: { unsavedText ?? alias }, set: save),
+                      prompt: Text("Optional"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .accessibilityLabel("\(label) for \(heading)")
+            if let unsavedText {
+                HStack {
+                    Label("Alias not saved", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                    Spacer()
+                    Button("Retry") { save(unsavedText) }
+                        .buttonStyle(.borderless)
+                }
+                .font(.callout)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func save(_ value: String) {
+        do {
+            try appState.setAlias(value, for: account.id, site: site?.id)
+            unsavedText = nil
+            didSave = true
+        } catch {
+            unsavedText = value
+            didSave = false
         }
     }
 }
