@@ -85,9 +85,9 @@ private struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Post") {
+            Button(appState.newPostAction == .saveLocal ? "New Draft" : "New Post") {
                 if let siteID = appState.selectedSiteID {
-                    openWindow(id: "composer", value: ComposerRoute.new(siteID: siteID))
+                    openWindow(id: "composer", value: ComposerRoute.new(siteID: siteID, action: appState.newPostAction))
                 }
             }
             .keyboardShortcut("n", modifiers: .command)

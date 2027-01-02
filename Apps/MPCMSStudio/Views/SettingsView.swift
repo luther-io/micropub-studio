@@ -229,7 +229,7 @@ struct SettingsView: View {
 
             Picker("Default Action", selection: $state.defaultPostStatus) {
                 Text("Publish Immediately").tag(PostStatus.published)
-                Text("Save as Server Draft").tag(PostStatus.draft)
+                Text("Save as Draft on Server").tag(PostStatus.draft)
             }
             .onChange(of: state.defaultPostStatus) { _, _ in
                 state.persistSettings()

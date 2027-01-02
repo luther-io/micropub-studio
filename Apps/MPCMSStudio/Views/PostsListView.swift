@@ -135,7 +135,7 @@ struct PostsListView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     if let siteID = appState.selectedSiteID {
-                        onOpenComposer(.new(siteID: siteID))
+                        onOpenComposer(.new(siteID: siteID, action: appState.newPostAction))
                     }
                 } label: {
                     Label("New Post", systemImage: "square.and.pencil")
@@ -193,17 +193,13 @@ struct PostsListView: View {
             ContentUnavailableView {
                 Label("No Posts Yet", systemImage: "doc.text")
             } description: {
-                #if os(macOS)
-                Text("Click New Post or press ⌘N to publish your first entry.")
-                #else
-                Text("Tap New Post to publish your first entry.")
-                #endif
+                Text("Choose New Post to start writing.")
             } actions: {
                 if let siteID = appState.selectedSiteID,
                    appState.selectedAccount?.canCreate == true
                 {
                     Button("New Post") {
-                        onOpenComposer(.new(siteID: siteID))
+                        onOpenComposer(.new(siteID: siteID, action: appState.newPostAction))
                     }
                     .buttonStyle(.borderedProminent)
                 }
