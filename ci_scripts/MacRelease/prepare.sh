@@ -22,21 +22,12 @@ verify_app() {
     spctl --assess --type execute "$app"
 }
 
-check_source() {
-    [[ $GITHUB_REPOSITORY == luther-io/micropub-studio && $GITHUB_REF == refs/heads/main &&
-       $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || fail "Expected the Studio main branch."
-    local head changes remote
-    head=$(git rev-parse HEAD)
-    changes=$(git status --porcelain)
-    remote=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-    [[ -z $changes && $head == "$GITHUB_SHA" && $remote == "$head" ]] || fail "Expected a clean checkout of current main."
-}
-
+here=$(cd "$(dirname "$0")" && pwd)
 archive=${1:?Expected archive}
 build=${2:?Expected build number}
 mode=${3:?Expected verify or draft}
 [[ $build =~ ^[1-9][0-9]*$ && ($mode == verify || $mode == draft) ]] || fail "Invalid build or mode."
-check_source
+bash "$here/check-source.sh"
 work=$(mktemp -d "${RUNNER_TEMP:?}/studio.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 ditto -x -k "$archive" "$work/source"
@@ -61,7 +52,7 @@ if [[ $mode == verify ]]; then
     exit 0
 fi
 
-check_source
+bash "$here/check-source.sh"
 refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
 releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
 if [[ $'\n'$refs$'\n' == *$'\n'"refs/tags/$tag"$'\n'* || $'\n'$releases$'\n' == *$'\n'"$tag"$'\n'* ]]; then

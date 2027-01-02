@@ -36,6 +36,16 @@ chmod +x "$tmp/mock"
 for tool in git gh codesign xcrun spctl; do ln -s "$tmp/mock" "$tmp/$tool"; done
 export PATH="$tmp:$PATH"
 
+# A delayed approval must stop the job before the Apple download step.
+export scenario=stale
+if bash "$here/check-source.sh" > "$tmp/log" 2>&1; then
+    echo "Stale dispatch passed preflight." >&2
+    exit 1
+fi
+[[ $(<"$tmp/log") == *"expected a clean checkout"* ]]
+export scenario=current
+bash "$here/check-source.sh"
+
 app="$tmp/Micropub Studio.app"
 extension="$app/Contents/PlugIns/Share.appex"
 for bundle in "$app" "$extension"; do
