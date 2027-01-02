@@ -92,7 +92,7 @@ struct PostDetailView: View {
                 }
 
                 SyndicationSection(siteID: siteID, sessionID: appState.session.id, post: post)
-                    .id(post.url)
+                    .id(post)
                     .id(appState.session.id)
             }
             #if os(iOS)

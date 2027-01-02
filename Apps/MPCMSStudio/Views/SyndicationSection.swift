@@ -8,20 +8,19 @@ struct SyndicationSection: View {
     let sessionID: UUID
     let post: MicropubPost
 
-    @State private var sharing: Syndication?
+    @State private var results = SyndicationState()
     @State private var busy = false
-    @State private var message: String?
     @State private var liveRetry: Syndication.Delivery?
 
     private var isCurrent: Bool {
         appState.session.id == sessionID && appState.selectedSiteID == siteID &&
-            appState.selectedPost?.url == post.url
+            appState.selectedPost == post
     }
 
     var body: some View {
-        let links = post.syndicationLinks(including: sharing)
+        let links = results.links(for: post)
         VStack(alignment: .leading, spacing: 8) {
-            if sharing != nil || message != nil || !links.isEmpty || busy {
+            if results.sharing != nil || results.notice != nil || !links.isEmpty || busy {
                 HStack {
                     Text("Syndicated To")
                         .font(.caption.bold())
@@ -30,7 +29,7 @@ struct SyndicationSection: View {
                     Spacer()
                     if busy {
                         ProgressView("Checking sharing status…").controlSize(.small)
-                    } else if sharing != nil || message != nil {
+                    } else if results.canRefresh {
                         Button("Refresh", systemImage: "arrow.clockwise") {
                             Task { await load() }
                         }
@@ -39,10 +38,10 @@ struct SyndicationSection: View {
                     }
                 }
             }
-            if let message {
-                Text(message).font(.callout).foregroundStyle(.secondary)
+            if let notice = results.notice, !busy {
+                Text(message(for: notice)).font(.callout).foregroundStyle(.secondary)
             }
-            if let sharing {
+            if let sharing = results.sharing {
                 VStack(alignment: .leading, spacing: 10) {
                     if sharing.dryRun {
                         Label("Dry run · Preview only", systemImage: "eye")
@@ -130,37 +129,40 @@ struct SyndicationSection: View {
         }
     }
 
+    private func message(for notice: SyndicationState.Notice) -> String {
+        switch notice {
+        case .noResults: "No sharing results yet."
+        case .retryUnconfirmed: "Couldn’t confirm the retry. Check the website and the latest network results."
+        case .refreshFailed: "Couldn’t load sharing results. Refresh to check again."
+        case .reauthorize: "Re-authorize this server in Settings → Servers to see sharing results."
+        }
+    }
+
     private func load(retrying retry: Syndication.Retry? = nil) async {
         guard !busy, isCurrent, siteID.uid != nil,
               let account = appState.selectedAccount, account.canReadSyndication else { return }
         busy = true
-        message = nil
         defer { busy = false }
         do {
-            guard let token = try appState.tokenStore.loadToken(forAccountID: account.id) else {
+            guard let token = try appState.tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
                 throw DraftSyncError.missingAccessToken
             }
-            let result: Syndication?
             if let retry {
                 let attempt = try await appState.micropubClient.retrySyndication(
                     retry, account: account, token: token, postURL: post.url
                 )
                 guard isCurrent, !Task.isCancelled else { return }
-                result = attempt.sharing
-                if !attempt.accepted {
-                    message = "Couldn’t confirm the retry. Check the website and the latest network results."
-                }
+                results.loaded(attempt.sharing, accepted: attempt.accepted)
             } else {
-                result = try await appState.micropubClient.fetchSyndication(
+                let sharing = try await appState.micropubClient.fetchSyndication(
                     account: account, token: token, postURL: post.url
                 )
+                guard isCurrent, !Task.isCancelled else { return }
+                results.loaded(sharing)
             }
-            guard isCurrent, !Task.isCancelled else { return }
-            sharing = result
         } catch {
             guard isCurrent, !Task.isCancelled else { return }
-            sharing = nil
-            message = "Couldn’t load sharing results. Refresh to check again."
+            results.failed(error)
         }
     }
 }

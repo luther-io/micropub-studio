@@ -167,9 +167,71 @@ struct SyndicationTests {
             let client = MicropubClient(session: MockURLProtocol.makeSession { request, _ in
                 (makeHTTPResponse(url: request.url!, statusCode: code), data)
             })
-            let result = try await client.fetchSyndication(account: site, token: "stub", postURL: postURL)
-            #expect(post.syndicationLinks(including: result) == (data == published ? [old, link] : [old]))
+            var state = SyndicationState()
+            do {
+                state.loaded(try await client.fetchSyndication(account: site, token: "stub", postURL: postURL))
+            } catch {
+                state.failed(error)
+            }
+            #expect(state.links(for: post) == (data == published ? [old, link] : [old]))
+            #expect(state.canRefresh == (code == 200))
+            #expect(state.notice == (data == empty ? .noResults : nil))
         }
+    }
+
+    @Test("A transient refresh failure keeps confirmed links but drops stale retries")
+    func refreshFailure() async throws {
+        let account = server()
+        let site = try #require(account.scoped(to: account.sites[0].id))
+        let post = MicropubPost(uid: "post", url: postURL, published: .now)
+        let data = Data("""
+        {"url":"\(postURL.absoluteString)","sharing":{"website":"ready","dryRun":false,"networks":[
+          {"network":"BLUESKY","status":"published","url":"\(link.absoluteString)","error":null,"retryId":null},
+          {"network":"THREADS","status":"failed","url":null,"error":"Try later","retryId":"\(retryID)"}
+        ]}}
+        """.utf8)
+        let client = MicropubClient(session: MockURLProtocol.makeSession { request, _ in
+            (makeHTTPResponse(url: request.url!), data)
+        })
+        var state = SyndicationState()
+        state.loaded(try await client.fetchSyndication(account: site, token: "stub", postURL: postURL))
+        #expect(state.sharing?.networks.last?.retry != nil)
+        state.failed(URLError(.timedOut))
+        #expect(state.links(for: post) == [link])
+        #expect(state.sharing == nil)
+        #expect(state.notice == .refreshFailed)
+        #expect(state.canRefresh)
+        state.failed(MicropubError.unauthorized("Expired"))
+        #expect(state.links(for: post).isEmpty)
+        #expect(state.notice == .reauthorize)
+        #expect(!state.canRefresh)
+    }
+
+    @Test("Missing credentials and rejected retry tokens require reauthorization")
+    func authorizationFailure() async throws {
+        var state = SyndicationState()
+        state.failed(DraftSyncError.missingAccessToken)
+        #expect(state.notice == .reauthorize)
+        #expect(!state.canRefresh)
+        let account = server()
+        let site = try #require(account.scoped(to: account.sites[0].id))
+        let data = try fixture(retry: retryID)
+        let client = MicropubClient(session: MockURLProtocol.makeSession { request, _ in
+            let url = try #require(request.url)
+            if request.httpMethod == "POST" { return (makeHTTPResponse(url: url, statusCode: 401), Data()) }
+            return (makeHTTPResponse(url: url), data)
+        })
+        state.loaded(try await client.fetchSyndication(account: site, token: "stub", postURL: postURL))
+        let retry = try #require(state.sharing?.networks.first?.retry)
+        do {
+            _ = try await client.retrySyndication(retry, account: site, token: "stub", postURL: postURL)
+            Issue.record("Expected a rejected grant")
+        } catch {
+            state.failed(error)
+        }
+        #expect(state.notice == .reauthorize)
+        #expect(state.sharing == nil)
+        #expect(!state.canRefresh)
     }
 
     @Test("A read-only connection can see all five preview results without retry actions or links")

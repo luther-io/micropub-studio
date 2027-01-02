@@ -29,11 +29,48 @@ public struct Syndication: Sendable {
     public let networks: [Delivery]
 }
 
-public extension MicropubPost {
-    func syndicationLinks(including sharing: Syndication?) -> [URL] {
+/// Scoped to one post revision in one Site session.
+public struct SyndicationState: Sendable {
+    public enum Notice: Sendable {
+        case noResults, retryUnconfirmed, refreshFailed, reauthorize
+    }
+
+    public private(set) var sharing: Syndication?
+    public private(set) var notice: Notice?
+    private var published: [URL] = []
+
+    public init() {}
+
+    public var canRefresh: Bool {
+        notice != .reauthorize && (sharing != nil || notice != nil)
+    }
+
+    public mutating func loaded(_ result: Syndication?, accepted: Bool = true) {
+        sharing = result
+        published = result?.networks.compactMap(\.url) ?? []
+        notice = result == nil ? .noResults : nil
+        if !accepted { notice = .retryUnconfirmed }
+    }
+
+    public mutating func failed(_ error: Error) {
+        sharing = nil
+        switch error {
+        case MicropubError.notFound:
+            // Older servers only provide links in the Micropub post.
+            published = []
+            notice = nil
+        case MicropubError.unauthorized, MicropubError.insufficientScope, DraftSyncError.missingAccessToken:
+            published = []
+            notice = .reauthorize
+        default:
+            // The post itself may not yet include a link confirmed by a previous retry.
+            notice = .refreshFailed
+        }
+    }
+
+    public func links(for post: MicropubPost) -> [URL] {
         var seen = Set<URL>()
-        let published = sharing?.networks.compactMap(\.url) ?? []
-        return (syndication + published).filter {
+        return (post.syndication + published).filter {
             SecureRedirectPolicy.isHTTPOrHTTPS($0) && $0.host != nil &&
                 $0.user == nil && $0.password == nil && seen.insert($0).inserted
         }
@@ -63,12 +100,7 @@ public extension MicropubClient {
     func fetchSyndication(account: Account, token: String, postURL: URL) async throws -> Syndication? {
         guard account.canReadSyndication, let uid = try account.requestDestination(nil) else { return nil }
         let endpoint = try syndicationURL(account: account, uid: uid, postURL: postURL, retry: false)
-        let data: Data
-        do {
-            (data, _) = try await performAuthorizedGET(url: endpoint, token: token)
-        } catch MicropubError.notFound {
-            return nil
-        }
+        let (data, _) = try await performAuthorizedGET(url: endpoint, token: token)
         let response = try JSONDecoder().decode(SyndicationResponse.self, from: data)
         guard response.url == postURL else {
             throw MicropubError.invalidResponse("Sharing results belong to a different post.")
@@ -89,7 +121,7 @@ public extension MicropubClient {
         return Syndication(website: sharing.website, dryRun: sharing.dryRun, networks: networks)
     }
 
-    /// A 204 records an attempt, not its outcome. Always read back the result, even after a conflict.
+    /// A 204 records an attempt. Read back the outcome after success, conflict or a lost response.
     func retrySyndication(
         _ retry: Syndication.Retry, account: Account, token: String, postURL: URL
     ) async throws -> (sharing: Syndication?, accepted: Bool) {
@@ -107,6 +139,11 @@ public extension MicropubClient {
         do {
             let (_, response) = try await performAuthorizedPOST(url: endpoint, token: token, body: body)
             accepted = response.statusCode == 204
+        } catch let error as MicropubError {
+            switch error {
+            case .unauthorized, .insufficientScope: throw error
+            default: accepted = false
+            }
         } catch {
             accepted = false
         }
