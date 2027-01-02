@@ -7,7 +7,7 @@ A Mac user can check for a newer Micropub Studio build, see what changed and dow
 ## Decisions
 
 - Keep the Xcode Cloud workflow for iOS internal TestFlight and macOS notarization. Test the Mac app from the notarized archive.
-- Keep the marketing version during a test cycle. [Xcode Cloud increments the build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds). Compare the three numeric version components first and the integer build number second.
+- Keep the marketing version during a test cycle. [Xcode Cloud increments the build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds). The Mac app compares the three numeric version components first and the integer build number second. Publication also requires the build number to increase across marketing versions.
 - For example, `0.1.0 (17)` maps to tag `v0.1.0-17` and asset `MicropubStudio-0.1.0-17.zip`. Use the GitHub release marked **Latest**. Each public release gets a unique tag, even when only the build number changes.
 - Use Apple frameworks and manual installation. Leave DMG packaging and automatic installation out of this first release.
 

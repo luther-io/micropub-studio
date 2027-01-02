@@ -65,13 +65,15 @@ newer_than() {
     local i current previous
     IFS=.- read -ra current <<< "$version-$build"
     IFS=.- read -ra previous <<< "${1#v}"
-    for i in 0 1 2 3; do
+    # Xcode Cloud increments the build number across marketing versions.
+    (( build > 10#${previous[3]} )) || return 1
+    for i in 0 1 2; do
         if (( 10#${current[i]} != 10#${previous[i]} )); then
             (( 10#${current[i]} > 10#${previous[i]} ))
             return
         fi
     done
-    return 1
+    return 0
 }
 
 bash "$here/check-source.sh"

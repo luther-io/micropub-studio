@@ -25,7 +25,7 @@ jobs:
         github.event.context == 'MicropubStudio | Default' && github.event.sha == github.sha))
     concurrency:
       group: mac-release
-      cancel-in-progress: false
+      queue: max
     runs-on: macos-26
     timeout-minutes: 20
     environment: mac-release

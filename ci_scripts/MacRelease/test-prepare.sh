@@ -35,8 +35,9 @@ case "$tool $1" in
                     existing) printf 'v0.1.0-17\ttrue\tfalse\n' ;;
                     duplicate|conflict) printf 'v0.1.0-17\tfalse\tfalse\n' ;;
                     rollback) printf 'v0.1.0-100\tfalse\tfalse\n' ;;
+                    resetBuild) printf 'v0.0.9-200\tfalse\tfalse\n' ;;
                     newerVersion) printf 'v0.2.0-1\tfalse\tfalse\n' ;;
-                    publish) printf 'v0.1.0-9\tfalse\tfalse\nv0.0.9-200\tfalse\tfalse\nv0.2.0-18\tfalse\ttrue\n' ;;
+                    publish) printf 'v0.1.0-9\tfalse\tfalse\nv0.0.9-8\tfalse\tfalse\nv0.2.0-18\tfalse\ttrue\n' ;;
                 esac ;;
             *) exit 1 ;;
         esac ;;
@@ -109,7 +110,7 @@ for test in corrupt moved; do
     [[ $(<"$tmp/calls") == *"gh release create"* && $(<"$tmp/calls") != *PATCH* ]]
 done
 
-for test in dirty stale tag existing rollback newerVersion conflict codesign xcrun spctl wrongBuild wrongExtension; do
+for test in dirty stale tag existing rollback resetBuild newerVersion conflict codesign xcrun spctl wrongBuild wrongExtension; do
     number=17
     if [[ $test == wrongBuild ]]; then number=18; fi
     if [[ $test == wrongExtension ]]; then
