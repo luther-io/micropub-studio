@@ -269,7 +269,7 @@ private struct AliasField: View {
     @State private var unsavedText: String?
     @State private var didSave = false
 
-    private var originalName: String { site?.name ?? account.serverHost }
+    private var heading: String { site?.label ?? account.serverHost }
     private var label: String { site == nil ? "Server alias" : "Site alias" }
     private var alias: String {
         if let site { return account.siteAliases[site.id] ?? "" }
@@ -279,11 +279,16 @@ private struct AliasField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label {
-                Text(verbatim: originalName)
+                Text(verbatim: heading)
                     .font(StudioTheme.friendlyHeadline)
             } icon: {
                 Image(systemName: site == nil ? "server.rack" : "globe")
                     .foregroundStyle(StudioTheme.accent)
+            }
+            if let site, !alias.isEmpty, alias != site.name {
+                Text("Original name: \(site.name)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if let url = site?.url {
                 Text(verbatim: url.absoluteString)
@@ -307,7 +312,7 @@ private struct AliasField: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
-                .accessibilityLabel("\(label) for \(originalName)")
+                .accessibilityLabel("\(label) for \(heading)")
             if let unsavedText {
                 HStack {
                     Label("Alias not saved", systemImage: "exclamationmark.triangle")
