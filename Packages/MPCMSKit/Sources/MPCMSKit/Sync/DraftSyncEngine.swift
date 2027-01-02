@@ -119,6 +119,9 @@ public final class DraftSyncEngine {
 
         do {
             let account = try snapshot.deliveryAccount(in: currentAccounts?() ?? accounts)
+            if let message = snapshot.editRecoveryMessage {
+                throw MicropubError.badRequest(message)
+            }
             guard let token = try tokenStore.loadToken(forAccountID: account.id), !token.isEmpty else {
                 throw DraftSyncError.missingAccessToken
             }

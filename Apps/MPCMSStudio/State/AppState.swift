@@ -48,6 +48,7 @@ enum ComposerRoute: Codable, Hashable, Sendable, Identifiable {
     case new(
         draftID: UUID = UUID(),
         siteID: SiteID,
+        action: ComposerAction? = nil,
         initialType: PostType? = nil,
         initialMediaURL: URL? = nil,
         initialMediaIsVideo: Bool = false
@@ -57,7 +58,7 @@ enum ComposerRoute: Codable, Hashable, Sendable, Identifiable {
 
     var id: String {
         switch self {
-        case .new(let draftID, _, _, _, _):
+        case .new(let draftID, _, _, _, _, _):
             "new-\(draftID.uuidString)"
         case .editPost(let siteID, let post):
             "edit-\(siteID.accountID)-\(siteID.uid ?? "")-\(post.id)"
@@ -113,6 +114,11 @@ final class AppState {
     var isLoadingPosts: Bool = false
     var hasLoadedPosts: Bool = false
     var statusFilter: PostStatusFilter = .all
+    var newPostAction: ComposerAction {
+        if selectedSection == .drafts { return .saveLocal }
+        if selectedSection == .posts, statusFilter == .draft { return .submit(.draft) }
+        return .submit(defaultPostStatus)
+    }
     var typeFilter: PostType?
     var searchText: String = ""
     var categories: [String] = []

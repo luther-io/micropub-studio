@@ -84,6 +84,24 @@ public enum ShareAction: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum ComposerAction: Codable, Hashable, Sendable {
+    case saveLocal
+    case submit(PostStatus)
+
+    public var targetStatus: PostStatus {
+        switch self {
+        case .saveLocal: .draft
+        case .submit(let status): status
+        }
+    }
+}
+
+public extension MicropubPost {
+    var isReadLaterBookmark: Bool {
+        type == .bookmark && visibility == .private && status == .published
+    }
+}
+
 public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public let id: UUID
     public var accountID: UUID
@@ -155,6 +173,66 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
         self.originalPost = originalPost
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    public var primaryAction: ComposerAction {
+        if syncState == .localDraft {
+            if remoteURL == nil { return .saveLocal }
+            if let originalPost { return .submit(originalPost.status) }
+        }
+        return .submit(targetStatus)
+    }
+
+    public var editRecoveryMessage: String? {
+        editValidationMessage.map { "\($0) Choose Open in Composer to review the edit." }
+    }
+
+    public var editValidationMessage: String? {
+        guard remoteURL != nil, let originalPost else { return nil }
+        if postType != originalPost.type {
+            return "This edit changed the post type. The original type is \(originalPost.type.displayName)."
+        }
+        if originalPost.isReadLaterBookmark, targetVisibility != .private || targetStatus != .published {
+            return "Read Later bookmarks stay private."
+        }
+        // The server infers the type from the properties, including pending uploads.
+        switch postType {
+        case .bookmark where toPostDraftInput().bookmarkOf == nil:
+            return "Enter a valid bookmark URL."
+        case .reply where toPostDraftInput().inReplyTo == nil:
+            return "Enter a valid reply URL."
+        case .article where title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            return "Keep a title on this article."
+        case .note where !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            return "Remove the title to keep this post a note."
+        case .article, .note:
+            if !attachments.isEmpty { return "Remove the attachments or create a separate media post." }
+        case .photo:
+            if attachments.contains(where: { $0.kind == .video }) { return "Remove the video to keep this a photo post." }
+            if attachments.isEmpty { return "Keep at least one photo on this post." }
+        case .video where !attachments.contains(where: { $0.kind == .video }):
+            return "Keep at least one video on this post."
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// Older composers allowed changing type on an update and dropped the original link.
+    public var forEditing: Self {
+        guard remoteURL != nil, let originalPost else { return self }
+        var edit = self
+        if postType != originalPost.type {
+            edit.postType = originalPost.type
+            edit.targetStatus = originalPost.status
+            if edit.bookmarkOf.isEmpty { edit.bookmarkOf = originalPost.bookmarkOf?.absoluteString ?? "" }
+            if edit.inReplyTo.isEmpty { edit.inReplyTo = originalPost.inReplyTo?.absoluteString ?? "" }
+        }
+        if originalPost.isReadLaterBookmark {
+            edit.targetVisibility = .private
+            edit.targetStatus = .published
+        }
+        return edit
     }
 
     public var displayTitle: String {

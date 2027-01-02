@@ -54,7 +54,7 @@ struct ComposerView: View {
     @State private var siteID = SiteID(accountID: UUID(), uid: nil)
     @State private var remoteURL: URL?
     @State private var originalPost: MicropubPost?
-    @State private var savedTargetStatus: PostStatus?
+    @State private var primaryAction: ComposerAction = .saveLocal
     @State private var existedInSwiftData = false
 
     @State private var postType: PostType = .note
@@ -166,11 +166,20 @@ struct ComposerView: View {
         )
     }
 
-    private var targetStatus: PostStatus { savedTargetStatus ?? appState.defaultPostStatus }
+    private var targetStatus: PostStatus { primaryAction.targetStatus }
+    private var isReadLaterEdit: Bool { originalPost?.isReadLaterBookmark == true }
+
+    private var publishLabel: String {
+        switch visibility {
+        case .private: "Save Privately"
+        case .unlisted: "Publish Unlisted"
+        case .public: "Publish Publicly"
+        }
+    }
 
     private var primaryActionLabel: String {
-        if isEditingExistingPost { return "Update" }
         if targetStatus == .draft { return "Save Draft" }
+        if isEditingExistingPost, originalPost?.status != .draft { return "Update" }
         if visibility == .private { return "Save Private" }
         return "Publish"
     }
@@ -243,7 +252,7 @@ struct ComposerView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .navigationTitle(isEditingExistingPost ? "Edit \(postType.displayName)" : "New \(postType.displayName)")
+            .navigationTitle(composerTitle)
             .navigationSubtitle(account?.siteLabel ?? "Site unavailable")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -258,16 +267,25 @@ struct ComposerView: View {
 
                 ToolbarItem(placement: .automatic) {
                     Menu {
-                        Button {
-                            submit(targetStatus: targetStatus == .draft ? .published : .draft)
-                        } label: {
-                            if targetStatus == .draft {
-                                Label(visibility == .private ? "Save Privately" : "Publish", systemImage: "paperplane")
-                            } else {
+                        if targetStatus == .draft {
+                            if showsVisibilityPicker {
+                                visibilityPicker
+                            }
+                            Button {
+                                submit(targetStatus: .published)
+                            } label: {
+                                Label(publishLabel, systemImage: "paperplane")
+                            }
+                            .disabled(account == nil)
+                        }
+                        if primaryAction != .submit(.draft), !isReadLaterEdit {
+                            Button {
+                                submit(targetStatus: .draft)
+                            } label: {
                                 Label("Save as Server Draft", systemImage: "doc.badge.clock")
                             }
+                            .disabled(account == nil)
                         }
-                        .disabled(account == nil)
                         Button {
                             if !tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 addTagFromInput()
@@ -280,7 +298,8 @@ struct ComposerView: View {
                             appState.showInfoToast("Added to offline queue", systemImage: "tray.and.arrow.up")
                             dismiss()
                         } label: {
-                            Label("Add to Offline Queue", systemImage: "tray.and.arrow.up")
+                            Label(targetStatus == .draft ? "Queue Server Draft" : "Add to Offline Queue",
+                                  systemImage: "tray.and.arrow.up")
                         }
                         .disabled(account == nil)
                         Button {
@@ -354,7 +373,11 @@ struct ComposerView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        submit(targetStatus: targetStatus)
+                        if primaryAction == .saveLocal {
+                            saveAndCloseLocalDraft()
+                        } else {
+                            submit(targetStatus: targetStatus)
+                        }
                     } label: {
                         if isSubmitting {
                             HStack(spacing: 6) {
@@ -373,7 +396,9 @@ struct ComposerView: View {
                     .buttonStyle(.borderedProminent)
                     .help("\(primaryActionLabel) (⌘↩)")
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(isSubmitting || account == nil)
+                    .disabled(isSubmitting || (primaryAction == .saveLocal
+                        ? !hasMeaningfulContent && tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        : account == nil))
                 }
             }
             .confirmationDialog(
@@ -479,6 +504,11 @@ struct ComposerView: View {
         }
     }
 
+    private var composerTitle: String {
+        if case .editDraft = route, primaryAction == .saveLocal { return "Edit Draft" }
+        return isEditingExistingPost ? "Edit \(postType.displayName)" : "New \(postType.displayName)"
+    }
+
     private var topBar: some View {
         VStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
@@ -566,7 +596,7 @@ struct ComposerView: View {
                 .buttonStyle(.plain)
                 .disabled(isSubmitting)
                 .accessibilityLabel("Destination site: \(acct.siteLabel)")
-                .accessibilityHint("Choose which site to publish this post to")
+                .accessibilityHint("Choose the Site for this post")
                 .help("Select destination site")
             } else {
                 SiteBadgePill(account: acct, showChevron: false)
@@ -576,7 +606,7 @@ struct ComposerView: View {
                             ? "Editing existing post on \(acct.siteLabel)"
                             : (hasRemoteOnlyAttachment
                                 ? "Cannot change site after attaching remote media"
-                                : "Publishing to \(acct.siteLabel)")
+                                : "Site: \(acct.siteLabel)")
                     )
             }
         } else {
@@ -584,29 +614,45 @@ struct ComposerView: View {
                 .foregroundStyle(StudioTheme.amber)
         }
 
-        Picker("Post Type", selection: $postType) {
-            ForEach(availablePostTypes) { type in
-                Label(type.displayName, systemImage: type.systemImage).tag(type)
-            }
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .fixedSize(horizontal: true, vertical: false)
-        .accessibilityLabel("Post type")
-        .help("Select post type")
-
-        if showsVisibilityPicker {
-            Picker("Visibility", selection: $visibility) {
-                ForEach(availableVisibilities) { option in
-                    Label(option.displayName, systemImage: option.systemImage).tag(option)
+        if isEditingExistingPost {
+            PostTypeBadge(type: postType)
+        } else {
+            Picker("Post Type", selection: $postType) {
+                ForEach(availablePostTypes) { type in
+                    Label(type.displayName, systemImage: type.systemImage).tag(type)
                 }
             }
             .pickerStyle(.menu)
             .labelsHidden()
             .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Post visibility")
-            .help("Select who can see this post")
+            .accessibilityLabel("Post type")
+            .help("Select post type")
         }
+
+        if targetStatus == .draft {
+            Label(primaryAction == .saveLocal ? "Local Draft" : "Server Draft", systemImage: "doc")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } else if isReadLaterEdit {
+            Label("Private", systemImage: "lock.fill")
+                .font(.subheadline)
+                .help("Use Share Publicly in Read Later to share this bookmark.")
+        } else if showsVisibilityPicker {
+            visibilityPicker
+                .labelsHidden()
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Post visibility")
+                .help("Select who can see this post")
+        }
+    }
+
+    private var visibilityPicker: some View {
+        Picker("Visibility when published", selection: $visibility) {
+            ForEach(availableVisibilities) { option in
+                Label(option.displayName, systemImage: option.systemImage).tag(option)
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     @ViewBuilder
@@ -614,11 +660,11 @@ struct ComposerView: View {
         if isSubmitting {
             EmptyView()
         } else if hasUnsavedChanges && hasMeaningfulContent {
-            Text("Saving draft…")
+            Text("Saving locally…")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         } else if let lastSavedAt {
-            Label("Draft saved \(lastSavedAt.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle")
+            Label("Saved locally \(lastSavedAt.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1246,6 +1292,15 @@ struct ComposerView: View {
 
     // MARK: - Actions
 
+    private func saveAndCloseLocalDraft() {
+        if !tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            addTagFromInput()
+        }
+        guard hasMeaningfulContent, saveLocalDraft(syncState: .localDraft) else { return }
+        appState.showInfoToast("Saved to Drafts & Queue", systemImage: "doc.text")
+        dismiss()
+    }
+
     private func requestClose() {
         guard !isSubmitting else { return }
         if !tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1283,9 +1338,10 @@ struct ComposerView: View {
         self.compactShowPreview = false
 
         switch route {
-        case .new(let newDraftID, let target, let initialType, let initialMediaURL, let initialMediaIsVideo):
+        case .new(let newDraftID, let target, let action, let initialType, let initialMediaURL, let initialMediaIsVideo):
             self.draftID = newDraftID
             self.siteID = target
+            self.primaryAction = action ?? .submit(appState.defaultPostStatus)
             self.existedInSwiftData = false
             self.visibility = .public
             if let initialType {
@@ -1314,6 +1370,7 @@ struct ComposerView: View {
             self.siteID = target
             self.remoteURL = post.url
             self.originalPost = post
+            self.primaryAction = .submit(post.status)
             self.existedInSwiftData = false
             self.postType = post.type
             self.visibility = post.visibility ?? .public
@@ -1350,10 +1407,14 @@ struct ComposerView: View {
         case .editDraft(let id):
             let descriptor = FetchDescriptor<LocalDraft>(predicate: #Predicate { $0.id == id })
             if let existing = (try? modelContext.fetch(descriptor))?.first {
-                let snap = existing.toSnapshot()
+                let saved = existing.toSnapshot()
+                let snap = saved.forEditing
                 self.draftID = snap.id
                 self.siteID = snap.siteID
-                self.savedTargetStatus = snap.targetStatus
+                self.primaryAction = snap.primaryAction
+                if saved.postType != snap.postType {
+                    composerNotice = "Restored the original post type. Review your changes before updating."
+                }
                 self.remoteURL = snap.remoteURL.flatMap(URL.init(string:))
                 self.originalPost = snap.originalPost
                 self.existedInSwiftData = true
@@ -1477,12 +1538,16 @@ struct ComposerView: View {
                 return "Enter a valid http:// or https:// reply target URL."
             }
         }
+        if isEditingExistingPost,
+           let error = makeSnapshot(targetStatus: targetStatus, syncState: .localDraft).editValidationMessage {
+            return error
+        }
         if postType == .note,
            content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            attachments.isEmpty
         {
-            return "Write some content or attach media before publishing."
+            return isEditingExistingPost ? "Write some content before updating." : "Write some content or attach media first."
         }
         if let visibilityError = ComposerVisibilityPolicy.validationError(
             effectiveVisibility: effectiveTargetVisibility,
@@ -1562,7 +1627,6 @@ struct ComposerView: View {
         let online = appState.syncEngine.isOnline
         let snapshot = makeSnapshot(targetStatus: targetStatus, syncState: online ? .localDraft : .queued)
         guard upsertLocalDraft(snapshot: snapshot) else { return }
-        savedTargetStatus = targetStatus
         savedFingerprint = currentFingerprint
 
         if !online {
@@ -1594,12 +1658,15 @@ struct ComposerView: View {
                     }
                 )
                 let siteName = destination.siteLabel
-                let savedPrivately = !isEditingExistingPost && targetStatus == .published && effectiveTargetVisibility == .private
-                let successMessage = isEditingExistingPost
-                    ? "Post updated on \(siteName)"
-                    : (targetStatus == .draft
-                        ? "Saved server draft to \(siteName)"
-                        : (savedPrivately ? "Saved privately to \(siteName)" : "Published to \(siteName)"))
+                let successMessage: String
+                if targetStatus == .draft {
+                    successMessage = "Saved server draft to \(siteName)"
+                } else if isEditingExistingPost, originalPost?.status != .draft {
+                    successMessage = "Post updated on \(siteName)"
+                } else {
+                    successMessage = effectiveTargetVisibility == .private
+                        ? "Saved privately to \(siteName)" : "Published to \(siteName)"
+                }
                 submissionPhase = .succeeded(successMessage)
                 await appState.refreshPosts()
                 await appState.refreshCategories()
@@ -1654,7 +1721,7 @@ struct ComposerView: View {
                                 localRelativePath: relPath
                             )
                         )
-                        if postType == .note { postType = .video }
+                        if !isEditingExistingPost, postType == .note { postType = .video }
                     }
                 } else if let data = try await item.loadTransferable(type: Data.self) {
                     let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
@@ -1690,7 +1757,7 @@ struct ComposerView: View {
                 localRelativePath: relPath
             )
         )
-        if postType == .note { postType = .photo }
+        if !isEditingExistingPost, postType == .note { postType = .photo }
     }
 
     private func showTransientNotice(_ message: String) {
@@ -1823,7 +1890,7 @@ struct ComposerView: View {
                             localRelativePath: relPath
                         )
                     )
-                    if postType == .note { postType = .video }
+                    if !isEditingExistingPost, postType == .note { postType = .video }
                 } else {
                     try MediaTranscoder.validateInputImageFileSize(at: url)
                     let data = try Data(contentsOf: url)

@@ -97,8 +97,8 @@ struct DraftQueueView: View {
                         Text("Drafts saved locally, offline posts, and items queued from the Share Extension appear here.")
                     } actions: {
                         if let siteID = appState.selectedSiteID {
-                            Button("New Post") {
-                                onOpenComposer(.new(siteID: siteID))
+                            Button("New Draft") {
+                                onOpenComposer(.new(siteID: siteID, action: .saveLocal))
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -113,12 +113,12 @@ struct DraftQueueView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     if let siteID = appState.selectedSiteID {
-                        onOpenComposer(.new(siteID: siteID))
+                        onOpenComposer(.new(siteID: siteID, action: .saveLocal))
                     }
                 } label: {
-                    Label("New Post", systemImage: "square.and.pencil")
+                    Label("New Draft", systemImage: "square.and.pencil")
                 }
-                .help("Compose a new post (⌘N)")
+                .help("Start a local draft (⌘N)")
                 .disabled(appState.selectedAccount == nil)
             }
 
@@ -130,7 +130,7 @@ struct DraftQueueView: View {
                 }
                 .help("Sync all queued drafts now")
                 .disabled(!appState.syncEngine.isOnline || !queuedOrFailedDrafts.contains {
-                    $0.syncState == .queued || $0.syncState == .failed
+                    $0.toSnapshot().canRetrySync
                 })
             }
         }
@@ -163,8 +163,8 @@ struct DraftQueueView: View {
         return NavigationLink(value: draft.id) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: snapshot.postType.systemImage)
-                        .foregroundStyle(snapshot.postType.accentColor)
+                    Image(systemName: snapshot.forEditing.postType.systemImage)
+                        .foregroundStyle(snapshot.forEditing.postType.accentColor)
                         .accessibilityHidden(true)
                     Text(snapshot.displayTitle)
                         .font(StudioTheme.friendlyHeadline)
@@ -179,7 +179,15 @@ struct DraftQueueView: View {
                 }
 
                 WrappingFlowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
-                    Text("Target: \(snapshot.targetStatus.displayName)")
+                    if snapshot.syncState == .localDraft {
+                        Text("On this device")
+                    } else if snapshot.editRecoveryMessage != nil {
+                        Text("Review edit")
+                    } else if snapshot.targetVisibility == .private {
+                        Text("Target: Private")
+                    } else {
+                        Text("Target: \(snapshot.targetStatus.displayName)")
+                    }
                     if !snapshot.attachments.isEmpty {
                         Label("\(snapshot.attachments.count)", systemImage: "paperclip")
                             .accessibilityLabel("\(snapshot.attachments.count) attachment\(snapshot.attachments.count == 1 ? "" : "s")")
@@ -189,7 +197,7 @@ struct DraftQueueView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-                if let error = snapshot.lastError, !error.isEmpty {
+                if let error = snapshot.editRecoveryMessage ?? snapshot.lastError, !error.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -221,7 +229,7 @@ struct DraftQueueView: View {
                 } label: {
                     Label("Edit in Composer", systemImage: "pencil")
                 }
-                if snapshot.syncState == .queued || snapshot.syncState == .failed {
+                if snapshot.canRetrySync {
                     Button {
                         Task { await syncSingle(draftID: draft.id) }
                     } label: {
@@ -288,7 +296,7 @@ struct DraftQueueView: View {
 
     private func syncAll() async {
         guard let siteID = appState.selectedSiteID else { return }
-        for draft in queuedOrFailedDrafts where draft.syncState == .failed {
+        for draft in queuedOrFailedDrafts where draft.syncState == .failed && draft.toSnapshot().canRetrySync {
             draft.syncState = .queued
         }
         try? modelContext.save()
@@ -347,7 +355,7 @@ struct DraftDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 8) {
-                        PostTypeBadge(type: snapshot.postType, prominent: true)
+                        PostTypeBadge(type: snapshot.forEditing.postType, prominent: true)
                         Text(snapshot.syncState.displayName)
                             .font(.caption.weight(.semibold))
                             .fontDesign(.rounded)
@@ -363,7 +371,7 @@ struct DraftDetailView: View {
                             .font(snapshot.postType == .article ? StudioTheme.editorialPreviewTitle : StudioTheme.friendlyTitle)
                     }
 
-                    if let error = snapshot.lastError, !error.isEmpty {
+                    if let error = (unavailable ? nil : snapshot.editRecoveryMessage) ?? snapshot.lastError, !error.isEmpty {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.callout)
                             .foregroundStyle(.red)
@@ -487,7 +495,7 @@ struct DraftDetailView: View {
             .fixedSize(horizontal: true, vertical: false)
         }
 
-        if !unavailable, snapshot.syncState == .queued || snapshot.syncState == .failed {
+        if !unavailable, snapshot.canRetrySync {
             Button {
                 Task {
                     do {
@@ -524,5 +532,11 @@ struct DraftDetailView: View {
         .buttonStyle(.bordered)
         .buttonBorderShape(.roundedRectangle(radius: 10))
         .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private extension DraftSnapshot {
+    var canRetrySync: Bool {
+        (syncState == .queued || syncState == .failed) && editRecoveryMessage == nil
     }
 }

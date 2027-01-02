@@ -7,6 +7,99 @@ import Testing
 @Suite("Draft Sync Engine")
 @MainActor
 struct DraftSyncEngineTests {
+    @Test("A legacy Read Later conversion cannot delete the bookmark URL on retry", arguments: [PostType.article, .photo])
+    func convertedBookmarkRetry(type: PostType) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = AppGroupStorage(baseDirectoryURL: root)
+        let context = ModelContext(try storage.makeModelContainer(inMemory: true))
+        let base = URL(string: "https://cms.example.org/")!
+        let account = Account(siteName: "Notes", meURL: base, siteURL: nil,
+                              micropubEndpoint: base.appending(path: "micropub"),
+                              tokenEndpoint: base.appending(path: "token"), scopes: ["update"],
+                              supportedVisibilities: [.private])
+        let original = MicropubPost(uid: "1", url: base.appending(path: "1"), published: .now,
+                                    visibility: .private, bookmarkOf: base.appending(path: "page"))
+        let snapshot = DraftSnapshot(accountID: account.id, remoteURL: original.url.absoluteString,
+                                     postType: type, title: "My edits", targetVisibility: .private,
+                                     syncState: .queued, originalPost: original)
+        try LocalDraft.save(snapshot, in: context)
+        let session = MockURLProtocol.makeSession { _, _ in
+            Issue.record("Attempted to send a converted bookmark")
+            throw URLError(.badURL)
+        }
+        let engine = DraftSyncEngine(micropubClient: MicropubClient(session: session),
+                                     storage: storage, startMonitoringNetwork: false)
+        await engine.syncAllQueued(modelContext: context, accounts: [account],
+                                   tokenStore: InMemoryTokenStore(initial: [account.id: "fixture"]))
+        let saved = try #require(context.fetch(FetchDescriptor<LocalDraft>()).first?.toSnapshot())
+        #expect(saved.syncState == .failed)
+        #expect(saved.lastError?.contains("Open in Composer") == true)
+        #expect(saved.title == snapshot.title)
+        #expect(saved.originalPost?.bookmarkOf == original.bookmarkOf)
+
+        let restored = saved.forEditing
+        #expect(restored.postType == .bookmark)
+        #expect(restored.bookmarkOf == original.bookmarkOf?.absoluteString)
+        #expect(restored.targetVisibility == .private)
+        #expect(restored.title == snapshot.title)
+        #expect(restored.siteID == snapshot.siteID)
+        #expect(restored.editRecoveryMessage == nil)
+        let payload = try restored.toPostDraftInput().buildUpdatePayload(url: original.url, original: original)
+        let update = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(update["delete"] == nil)
+        #expect((update["replace"] as? [String: [String]]) == ["name": ["My edits"]])
+    }
+
+    @Test("Opening a local draft defaults to saving locally without changing explicit queue requests")
+    func localDraftAction() {
+        var draft = DraftSnapshot(accountID: UUID(), postType: .article, content: "I am a draft.")
+        #expect(draft.primaryAction == .saveLocal)
+        #expect(draft.primaryAction.targetStatus == .draft)
+        draft.syncState = .queued
+        #expect(draft.primaryAction == .submit(.published))
+        draft.targetStatus = .draft
+        #expect(draft.primaryAction == .submit(.draft))
+        draft.syncState = .failed
+        #expect(draft.primaryAction == .submit(.draft))
+    }
+
+    @Test("Reopening an autosaved server edit preserves draft status and warns before implicit type changes")
+    func serverDraftEdit() {
+        let url = URL(string: "https://example.org/post")!
+        let original = MicropubPost(uid: "1", url: url, published: .now, status: .draft, title: "Title")
+        var edit = DraftSnapshot(accountID: UUID(), remoteURL: url.absoluteString, postType: .article,
+                                 title: "Edited", content: "Body", originalPost: original)
+        #expect(edit.primaryAction == .submit(.draft))
+        #expect(edit.editRecoveryMessage == nil)
+        edit.title = ""
+        #expect(edit.editRecoveryMessage != nil)
+        edit.title = "Edited"
+        edit.attachments = [.init(kind: .photo, filename: "photo.png", contentType: "image/png")]
+        #expect(edit.editRecoveryMessage != nil)
+        edit.remoteURL = nil
+        edit.originalPost = nil
+        #expect(edit.editRecoveryMessage == nil)
+    }
+
+    @Test("Private bookmark edits keep their visibility and URL, including a deliberately edited URL")
+    func privateBookmarkEdit() {
+        let base = URL(string: "https://example.org/")!
+        let original = MicropubPost(uid: "1", url: base.appending(path: "1"), published: .now,
+                                    visibility: .private, bookmarkOf: base.appending(path: "page"))
+        var edit = DraftSnapshot(accountID: UUID(), remoteURL: original.url.absoluteString,
+                                 postType: .bookmark, bookmarkOf: "https://example.org/new",
+                                 targetVisibility: .public, originalPost: original)
+        #expect(edit.editRecoveryMessage != nil)
+        #expect(edit.forEditing.targetVisibility == .private)
+        #expect(edit.forEditing.bookmarkOf == edit.bookmarkOf)
+        edit.targetVisibility = .private
+        #expect(edit.editRecoveryMessage == nil)
+        #expect(edit.primaryAction == .submit(.published))
+        edit.bookmarkOf = ""
+        #expect(edit.editRecoveryMessage != nil)
+    }
+
     @Test("An active share stays locked; interruption leaves a local draft for manual review")
     func interruptedSync() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
