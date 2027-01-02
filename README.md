@@ -64,3 +64,16 @@ Unified entitlements (`Apps/Config/MPCMSStudio.entitlements` and `Apps/Config/Sh
 - **Keychain Sharing**: `$(AppIdentifierPrefix)io.luther.mpcms-studio.shared`
 
 Copy `Apps/Config/LocalSigning.xcconfig.example` to `Apps/Config/LocalSigning.xcconfig` (gitignored) and set `DEVELOPMENT_TEAM = <TEAM_ID>`, or select your Apple Developer Team on both `MicropubStudio` and `MicropubStudioShare` in Xcode's **Signing & Capabilities** tab before archiving for TestFlight. See [docs/universal-links.md](docs/universal-links.md) to configure HTTPS Universal Links.
+
+## Prepare a Mac release
+
+Xcode Cloud delivers internal iOS builds through TestFlight and notarizes the Mac app. Use [Prepare Mac release](https://github.com/luther-io/micropub-studio/actions/workflows/mac-release.yml) to verify an existing notarized build or prepare a **draft** on GitHub.
+
+1. Confirm the latest `main` commit has a successful Xcode Cloud build with **Notarize – macOS**. Select **Run workflow**, choose `main`, and enter that build number. Leave **Create a draft GitHub Release** unchecked for the first run.
+2. Review the commit and approve the `mac-release` environment job. It verifies the build, Developer ID signature, stapled ticket, Gatekeeper assessment and bundled Share extension. A verification-only run prints the ZIP checksum and discards the files.
+3. After verification passes, repeat with the draft option checked. If `main` has moved, use the new build and verify it first. The draft contains the ZIP, its SHA-256 checksum and generated notes. A matching tag or release stops the job. If an upload fails, inspect the partial draft before retrying.
+4. Download both files from the draft into the same folder. For example, for build `0.1.0 (17)`, run `shasum -a 256 -c MicropubStudio-0.1.0-17.zip.sha256`. Unzip, move the app to Applications, and verify it opens normally. Review the notes and confirm iOS TestFlight delivery. Only the owner approves publication. Mark the approved stable release **Latest** and test the update from an older Mac build.
+
+**One-time setup:** Limit the `mac-release` environment to branch `main` and require owner review. Store a dedicated [App Store Connect team API key](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/) there as `ASC_ISSUER_ID`, `ASC_KEY_ID`, and `ASC_PRIVATE_KEY` (full multiline `.p8` contents). Each Apple API request uses a short-lived token scoped to a single GET. The workflow searches the latest 200 builds for the app. If an artifact has expired, use a fresh Xcode Cloud build.
+
+**Local tests:** `swift test --package-path ci_scripts/MacRelease` exercises Apple response fixtures and request signing. `bash ci_scripts/MacRelease/test-prepare.sh` uses real ZIP and checksum tools with simulated GitHub and signing checks. Neither command needs credentials.
