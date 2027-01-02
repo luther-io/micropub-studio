@@ -282,7 +282,7 @@ struct ComposerView: View {
                             Button {
                                 submit(targetStatus: .draft)
                             } label: {
-                                Label("Save as Server Draft", systemImage: "doc.badge.clock")
+                                Label("Save as Draft on Server", systemImage: "doc.badge.clock")
                             }
                             .disabled(account == nil)
                         }
@@ -308,7 +308,7 @@ struct ComposerView: View {
                             }
                             saveLocalDraft(syncState: .localDraft, playHaptic: true)
                         } label: {
-                            Label("Save Local Draft Now", systemImage: "doc.text")
+                            Label("Save as Draft Locally", systemImage: "doc.text")
                         }
                         .keyboardShortcut("s", modifiers: .command)
 
