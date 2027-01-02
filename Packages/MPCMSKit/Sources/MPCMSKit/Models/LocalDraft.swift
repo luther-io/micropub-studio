@@ -178,7 +178,7 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
     public var primaryAction: ComposerAction {
         if syncState == .localDraft {
             if remoteURL == nil { return .saveLocal }
-            if let originalPost { return .submit(originalPost.status) }
+            if originalPost?.status == .draft { return .submit(.draft) }
         }
         return .submit(targetStatus)
     }
@@ -224,7 +224,6 @@ public struct DraftSnapshot: Identifiable, Equatable, Hashable, Sendable {
         var edit = self
         if postType != originalPost.type {
             edit.postType = originalPost.type
-            edit.targetStatus = originalPost.status
             if edit.bookmarkOf.isEmpty { edit.bookmarkOf = originalPost.bookmarkOf?.absoluteString ?? "" }
             if edit.inReplyTo.isEmpty { edit.inReplyTo = originalPost.inReplyTo?.absoluteString ?? "" }
         }

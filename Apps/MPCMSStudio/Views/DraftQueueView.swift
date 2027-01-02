@@ -183,8 +183,8 @@ struct DraftQueueView: View {
                         Text("On this device")
                     } else if snapshot.editRecoveryMessage != nil {
                         Text("Review edit")
-                    } else if snapshot.targetVisibility == .private {
-                        Text("Target: Private")
+                    } else if let visibility = snapshot.targetVisibility {
+                        Text("Target: \(snapshot.targetStatus.displayName) · \(visibility.displayName)")
                     } else {
                         Text("Target: \(snapshot.targetStatus.displayName)")
                     }

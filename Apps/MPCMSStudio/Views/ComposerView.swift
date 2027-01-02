@@ -1611,6 +1611,8 @@ struct ComposerView: View {
 
     private func submit(targetStatus: PostStatus) {
         guard !isSubmitting, let destination = account else { return }
+        // A validation or delivery failure must never promote the next retry to Publish.
+        if targetStatus == .draft { primaryAction = .submit(.draft) }
         titleLookup.cancel()
         composerError = nil
         composerNotice = nil

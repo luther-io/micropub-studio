@@ -82,6 +82,20 @@ struct DraftSyncEngineTests {
         #expect(edit.editRecoveryMessage == nil)
     }
 
+    @Test("Recovering a queued or failed type conversion preserves the requested status",
+          arguments: [DraftSyncState.queued, .failed], [PostStatus.published, .draft])
+    func recoverDeliveryIntent(state: DraftSyncState, requested: PostStatus) {
+        let url = URL(string: "https://example.org/post")!
+        let original = MicropubPost(uid: "1", url: url, published: .now,
+                                    status: requested == .draft ? .published : .draft,
+                                    bookmarkOf: url.appending(path: "page"))
+        let edit = DraftSnapshot(accountID: UUID(), remoteURL: url.absoluteString, postType: .article,
+                                 targetStatus: requested, syncState: state, originalPost: original)
+        #expect(edit.forEditing.postType == .bookmark)
+        #expect(edit.forEditing.targetStatus == requested)
+        #expect(edit.forEditing.primaryAction == .submit(requested))
+    }
+
     @Test("Private bookmark edits keep their visibility and URL, including a deliberately edited URL")
     func privateBookmarkEdit() {
         let base = URL(string: "https://example.org/")!
