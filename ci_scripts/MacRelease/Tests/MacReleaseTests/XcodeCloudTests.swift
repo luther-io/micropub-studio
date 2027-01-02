@@ -4,6 +4,8 @@ import Testing
 @testable import MacRelease
 
 private let sha = String(repeating: "a", count: 40)
+private let runID = "eeeeeeee-aaaa-4444-8888-bbbbbbbbbbbb"
+private let buildURL = "https://appstoreconnect.apple.com/teams/\(UUID().uuidString)/apps/6854243007/ci/builds/\(runID)"
 
 private func fixture(
     branch: String = "main", kind: String = "BRANCH", pullRequest: Bool = false,
@@ -16,12 +18,12 @@ private func fixture(
             json = #"{"data":{"id":"studio"}}"#
         case "ciProducts/studio/buildRuns?sort=-number&limit=200&include=sourceBranchOrTag":
             json = """
-            {"data":[{"id":"run","attributes":{"number":17,"isPullRequestBuild":\(pullRequest),
+            {"data":[{"id":"\(runID)","attributes":{"number":17,"isPullRequestBuild":\(pullRequest),
             "sourceCommit":{"commitSha":"\(sha)"},"completionStatus":"\(completion)"},
             "relationships":{"sourceBranchOrTag":{"data":{"id":"ref"}}}}],
             "included":[{"id":"ref","attributes":{"kind":"\(kind)","name":"\(branch)"}}]}
             """
-        case "ciBuildRuns/run/actions?limit=200":
+        case "ciBuildRuns/\(runID)/actions?limit=200":
             json = """
             {"data":[{"id":"mac","attributes":{"actionType":"ARCHIVE","completionStatus":"SUCCEEDED"}},
             {"id":"test","attributes":{"actionType":"TEST","completionStatus":"SUCCEEDED"}}],"links":{}}
@@ -43,31 +45,48 @@ private func fixture(
 }
 
 @Test func matchesExactBuild() async throws {
-    let archive = try await fixture().archive(build: 17, commit: sha)
+    let (number, archive) = try await fixture().archive(build: .init("17"), commit: sha)
+    #expect(number == 17)
     #expect(archive.downloadUrl?.absoluteString == "https://example.org/stapled.zip")
     #expect(archive.fileSize == 341)
 }
 
+@Test func statusResolvesOnlyTheReportedStudioRun() async throws {
+    let selector = try XcodeCloud.BuildSelector(buildURL)
+    let run = try await fixture().archive(build: selector, commit: sha)
+    #expect(run.number == 17)
+    await #expect(throws: ReleaseError.buildNotFound) {
+        try await fixture().archive(build: .run(UUID()), commit: sha)
+    }
+    await #expect(throws: ReleaseError.buildMismatch) {
+        try await fixture().archive(build: selector, commit: "other")
+    }
+    for invalid in ["", "0", "017", buildURL + "?extra", buildURL.replacing("6854243007", with: "123"),
+                    buildURL.replacing("appstoreconnect.apple.com", with: "example.org")] {
+        #expect(throws: ReleaseError.invalidInput) { try XcodeCloud.BuildSelector(invalid) }
+    }
+}
+
 @Test func rejectsWrongSource() async {
-    await #expect(throws: ReleaseError.buildNotFound) { try await fixture().archive(build: 16, commit: sha) }
-    await #expect(throws: ReleaseError.buildMismatch) { try await fixture().archive(build: 17, commit: "other") }
+    await #expect(throws: ReleaseError.buildNotFound) { try await fixture().archive(build: .number(16), commit: sha) }
+    await #expect(throws: ReleaseError.buildMismatch) { try await fixture().archive(build: .number(17), commit: "other") }
     for cloud in [fixture(branch: "feature"), fixture(kind: "TAG"), fixture(pullRequest: true),
                   fixture(completion: "FAILED")] {
-        await #expect(throws: ReleaseError.buildMismatch) { try await cloud.archive(build: 17, commit: sha) }
+        await #expect(throws: ReleaseError.buildMismatch) { try await cloud.archive(build: .number(17), commit: sha) }
     }
 }
 
 @Test func rejectsUnverifiedArtifacts() async {
     for copies in [0, 2] {
         await #expect(throws: ReleaseError.missingOrAmbiguousArchive) {
-            try await fixture(copies: copies).archive(build: 17, commit: sha)
+            try await fixture(copies: copies).archive(build: .number(17), commit: sha)
         }
     }
     await #expect(throws: ReleaseError.incompleteList) {
-        try await fixture(next: #""https://example.org/more""#).archive(build: 17, commit: sha)
+        try await fixture(next: #""https://example.org/more""#).archive(build: .number(17), commit: sha)
     }
     await #expect(throws: ReleaseError.invalidDownload) {
-        try await fixture(scheme: "http").archive(build: 17, commit: sha)
+        try await fixture(scheme: "http").archive(build: .number(17), commit: sha)
     }
 }
 

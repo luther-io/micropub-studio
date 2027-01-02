@@ -61,10 +61,12 @@ enum MacRelease {
     static func main() async {
         do {
             let args = CommandLine.arguments
-            guard args.count == 4, let number = Int(args[1]), number > 0, String(number) == args[1],
-                  args[2].wholeMatch(of: /[0-9a-f]{40}/) != nil else { throw ReleaseError.invalidInput }
+            guard args.count == 4, args[2].wholeMatch(of: /[0-9a-f]{40}/) != nil else {
+                throw ReleaseError.invalidInput
+            }
+            let selector = try XcodeCloud.BuildSelector(args[1])
             let api = try AppleAPI(environment: ProcessInfo.processInfo.environment)
-            let archive = try await XcodeCloud(get: api.get).archive(build: number, commit: args[2])
+            let (number, archive) = try await XcodeCloud(get: api.get).archive(build: selector, commit: args[2])
             guard let url = archive.downloadUrl else { throw ReleaseError.invalidDownload }
             // The signed artifact URL authorizes this download. Never attach the API token.
             let (file, response) = try await URLSession.shared.download(from: url)
@@ -72,6 +74,7 @@ enum MacRelease {
                   try file.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init) == archive.fileSize
             else { throw ReleaseError.downloadFailed }
             try FileManager.default.moveItem(at: file, to: URL(filePath: args[3]))
+            try String(number).write(to: URL(filePath: args[3] + ".build"), atomically: true, encoding: .utf8)
         } catch {
             // Foundation errors can include the temporary signed download URL.
             let reason = (error as? ReleaseError).map { String(describing: $0) }
